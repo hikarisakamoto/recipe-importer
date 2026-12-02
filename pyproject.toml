@@ -4,10 +4,27 @@ version = "0.1.0"
 description = "Turn YouTube cooking videos into recipes in a self-hosted Mealie instance, using local inference"
 readme = "README.md"
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["recipes", "youtube", "mealie", "ollama", "self-hosted"]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Multimedia :: Video",
+]
 dependencies = [
     "httpx>=0.29.0,<0.30",
     "pydantic>=2.14.4,<3",
 ]
+
+[project.urls]
+Homepage = "https://github.com/hikarisakamoto/recipe-importer"
+Source = "https://github.com/hikarisakamoto/recipe-importer"
+Issues = "https://github.com/hikarisakamoto/recipe-importer/issues"
+Changelog = "https://github.com/hikarisakamoto/recipe-importer/blob/main/CHANGELOG.md"
 
 [project.scripts]
 recipe = "importer.cli:main"
@@ -25,6 +42,7 @@ build-backend = "uv_build"
 # Flat layout: the package lives in importer/ at the repository root (docs/ARCHITECTURE.md §7).
 module-name = "importer"
 module-root = ""
+source-include = ["CHANGELOG.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

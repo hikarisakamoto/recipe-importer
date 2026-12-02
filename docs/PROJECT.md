@@ -998,7 +998,7 @@ recipe-library/
 ├── deployment/
 │   └── compose.yaml
 ├── importer/
-├── prompts/
+│   └── prompts/
 └── tests/
 ```
 

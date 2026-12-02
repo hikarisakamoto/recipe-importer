@@ -24,7 +24,7 @@ from importer.synthesis import (
 from importer.transcript import Transcript, TranscriptSegment
 
 ROOT = Path(__file__).parents[1]
-PROMPTS = ROOT / "prompts"
+PROMPTS = ROOT / "importer" / "prompts"
 DRAFT = (ROOT / "tests/fixtures/recipe/draft.json").read_text(encoding="utf-8")
 MODEL = "gemma4:12b"
 OPTIONS = {"temperature": 0, "seed": 42, "num_ctx": 32768, "num_predict": 4096}  # ADR 0004, num_ctx ADR 0006
@@ -1394,8 +1394,8 @@ def test_duplicate_frame_timestamps_are_rejected(lock_path, make_frames):
 
 def test_committed_frame_schema_matches_the_model():
     assert (PROMPTS / "frame-analysis.schema.v1.json").read_text(encoding="utf-8") == frame_schema_text(), (
-        "prompts/frame-analysis.schema.v1.json is out of date: "
-        "uv run python -m importer.synthesis > prompts/frame-analysis.schema.v1.json"
+        "importer/prompts/frame-analysis.schema.v1.json is out of date: "
+        "uv run python -m importer.synthesis > importer/prompts/frame-analysis.schema.v1.json"
     )
 
 
@@ -1406,8 +1406,8 @@ def test_frame_schema_follows_the_model_field_order():
 
 def test_committed_caption_check_schema_matches_the_model():
     assert (PROMPTS / "caption-check.schema.v1.json").read_text(encoding="utf-8") == caption_check_schema_text(), (
-        "prompts/caption-check.schema.v1.json is out of date: "
-        "uv run python -m importer.synthesis caption-check > prompts/caption-check.schema.v1.json"
+        "importer/prompts/caption-check.schema.v1.json is out of date: "
+        "uv run python -m importer.synthesis caption-check > importer/prompts/caption-check.schema.v1.json"
     )
 
 

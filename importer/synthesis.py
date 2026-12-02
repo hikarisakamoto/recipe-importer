@@ -16,8 +16,8 @@ and prompt budget checks from ADR 0007:
 Everything that comes from the video (title, description, transcript, captions, text inside frames and the
 observations derived from frames) is untrusted, and so is the draft written from it. It is sent only inside data
 blocks whose boundary id is a hash of their content, so the data cannot close its own block; the instructions live in
-the system prompts in ``prompts/``. The one exception, the transcript and caption languages in the trusted labels, is
-sent only if it is a strict language tag. No tools are exposed to the model.
+the system prompts in ``importer/prompts/``. The one exception, the transcript and caption languages in the trusted
+labels, is sent only if it is a strict language tag. No tools are exposed to the model.
 
 Each reply is validated with the pydantic model that produced its ``format`` schema. A reply that fails raises
 ``InvalidModelReply``: flag the import for manual review, never retry with another model. Checks that need context
@@ -64,7 +64,7 @@ OPTIONS = {"temperature": 0, "seed": SEED, "num_ctx": NUM_CTX, "num_predict": NU
 # The prompt and the reply share the context window.
 INPUT_TOKEN_BUDGET = NUM_CTX - NUM_PREDICT
 
-PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
+PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 FRAME_PROMPT = "frame-analysis.txt"
 RECIPE_PROMPT = "recipe-system.txt"
 CAPTION_CHECK_PROMPT = "caption-check.txt"
@@ -733,12 +733,12 @@ def _prompt(name: str) -> str:
 
 
 def frame_schema_text() -> str:
-    """The committed form of the frame-observation schema: prompts/frame-analysis.schema.v1.json."""
+    """The committed form of the frame-observation schema: importer/prompts/frame-analysis.schema.v1.json."""
     return _schema_text(FrameBatch)
 
 
 def caption_check_schema_text() -> str:
-    """The committed form of the stage-3 caption-check schema: prompts/caption-check.schema.v1.json."""
+    """The committed form of the stage-3 caption-check schema: importer/prompts/caption-check.schema.v1.json."""
     return _schema_text(CaptionCheck)
 
 
@@ -748,8 +748,8 @@ def _schema_text(model: type[BaseModel]) -> str:
 
 if __name__ == "__main__":
     # Regenerate the committed schemas:
-    #   uv run python -m importer.synthesis > prompts/frame-analysis.schema.v1.json
-    #   uv run python -m importer.synthesis caption-check > prompts/caption-check.schema.v1.json
+    #   uv run python -m importer.synthesis > importer/prompts/frame-analysis.schema.v1.json
+    #   uv run python -m importer.synthesis caption-check > importer/prompts/caption-check.schema.v1.json
     if sys.argv[1:] not in ([], ["caption-check"]):
         sys.exit("usage: python -m importer.synthesis [caption-check]")
     print(caption_check_schema_text() if sys.argv[1:] else frame_schema_text(), end="")

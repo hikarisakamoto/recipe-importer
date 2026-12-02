@@ -80,7 +80,7 @@ the others, and a summary lists each recipe link or failure (PROJECT.md §13):
 6. **Synthesis.** Frames are analysed in small batches (≈ 6, labelled `t=<s>s`) into per-frame observations; then
    Ollama `/api/chat` combines the transcript (markers in seconds, delimited as untrusted data), the description and
    those observations, with the recipe schema as `format` (settings in ADR 0004). No tools are exposed to the model.
-   With cross-checking captions, a third request (`prompts/caption-check.txt`) compares the draft's ingredients with
+   With cross-checking captions, a third request (`importer/prompts/caption-check.txt`) compares the draft's ingredients with
    the transcript and the captions (running text without time markers, cut from the end to fit the input budget) and
    lists contradictions, each with a quote from both sources. Code keeps one as a warning only if it names a draft
    ingredient, its quotes differ in more than notation or spelling, and each quote is non-empty, at most 120
@@ -144,8 +144,8 @@ unknown keys are rejected and unknown values are `null`, never guessed. Examples
   `format`, and the reply is validated with the same model. The schema keeps to the constructs that gave 37/37 valid
   runs in Phase 0 (inline objects, `["T", "null"]` types, every key required, `additionalProperties: false`; no
   `$ref`/`$defs`, ranges or patterns), and generation raises if a model change would need anything else. Property
-  order is generation order: append new fields, do not reorder. Snapshot: `prompts/recipe.schema.v1.json`, checked
-  by a test (regenerate with `uv run python -m importer.recipe > prompts/recipe.schema.v1.json`).
+  order is generation order: append new fields, do not reorder. Snapshot: `importer/prompts/recipe.schema.v1.json`,
+  checked by a test (regenerate with `uv run python -m importer.recipe > importer/prompts/recipe.schema.v1.json`).
 - **`Recipe`** (stored as `recipe.json`) is the draft plus what the importer already knows: `schemaVersion`, `source`
   and `provenance`. The model never generates them; `Recipe.from_draft()` combines the two.
 
@@ -284,7 +284,7 @@ importer/        __main__.py (module entry point), cli.py (argparse), config.py 
                  sources.py (yt-dlp), media.py (FFmpeg), transcript.py (captions, ASR),
                  synthesis.py (Ollama), gpu.py (shared GPU lock), recipe.py (contract + validation),
                  mealie.py (client), workdir.py (temp + cleanup)
-prompts/         prompt templates (versioned with the schema)
+importer/prompts/ prompt templates (versioned with the schema)
 tests/           pytest
 deployment/      Mealie compose for the HomeLab
 ```

@@ -22,7 +22,7 @@ from importer.recipe import (
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "recipe"
-SCHEMA_FILE = ROOT / "prompts" / "recipe.schema.v1.json"
+SCHEMA_FILE = ROOT / "importer" / "prompts" / "recipe.schema.v1.json"
 VIDEO_ID = "AbCdEfGhI_0"
 
 
@@ -632,8 +632,8 @@ def test_fixture_titles_keep_leading_ungrouped_ingredient_untitled():
 
 def test_committed_schema_matches_the_model():
     assert SCHEMA_FILE.read_text(encoding="utf-8") == draft_json_schema_text(), (
-        "prompts/recipe.schema.v1.json is out of date: "
-        "uv run python -m importer.recipe > prompts/recipe.schema.v1.json"
+        "importer/prompts/recipe.schema.v1.json is out of date: "
+        "uv run python -m importer.recipe > importer/prompts/recipe.schema.v1.json"
     )
 
 

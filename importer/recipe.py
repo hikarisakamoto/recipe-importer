@@ -633,7 +633,7 @@ def _grammar_safe(node: dict[str, Any], defs: dict[str, Any]) -> dict[str, Any]:
 
 
 def draft_json_schema_text() -> str:
-    """The committed form of the schema: prompts/recipe.schema.v1.json."""
+    """The committed form of the schema: importer/prompts/recipe.schema.v1.json."""
     return json.dumps(draft_json_schema(), indent=2, ensure_ascii=False) + "\n"
 
 
@@ -677,5 +677,5 @@ def _clock(seconds: int) -> str:
 
 
 if __name__ == "__main__":
-    # Regenerate the committed schema: uv run python -m importer.recipe > prompts/recipe.schema.v1.json
+    # Regenerate the committed schema: uv run python -m importer.recipe > importer/prompts/recipe.schema.v1.json
     print(draft_json_schema_text(), end="")

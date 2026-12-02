@@ -491,7 +491,7 @@ detected "AMD Radeon RX 9070 XT (RADV GFX1201)"; the iGPU is skipped.
   size matters, not the source resolution: 480p download is enough.
 - **Image tokens per frame (gemma4):** 165 at 768×432, 426 at 1280×720 (Qwen-family models ≈ 2.2×).
 
-### Structured output (schema in `format`, `think: false`, temperature 0; prompts in `prompts/`)
+### Structured output (schema in `format`, `think: false`, temperature 0; prompts in `importer/prompts/`)
 
 - 37/37 runs parsed and schema-valid, at num_ctx 16384 and 32768 (identical outputs).
 - **Timestamps:** with `[mm:ss]` markers most steps came back with concatenated digits (03:08 → 308, still within the
@@ -853,7 +853,7 @@ Measured with a scratch driver that runs the importer's own functions up to `val
   - changed units and sections.
 
   One variant also broke V2's sections.
-- **Adopted: a separate check after the recipe request** (`prompts/caption-check.txt`). It receives the draft's
+- **Adopted: a separate check after the recipe request** (`importer/prompts/caption-check.txt`). It receives the draft's
   ingredients, the transcript, and the captions as running text, and returns contradictions as
   {ingredient, transcript, captions}. Code keeps only those that name a draft ingredient, really differ, and quote
   both sources: each quote non-empty, at most 120 characters, and found as whole words and numbers in the text that
@@ -1067,7 +1067,7 @@ recipe without publishing.
   `section_titles` already support this, so no code change was needed. A test pins that `小さじ1｜小さじ2` glued into
   the unit is left as stated, never read as a range.
   Rule 4 was later narrowed to per-use pairs only; see recipe-2ns.13 below.
-- **Prompt** (`prompts/recipe-system.txt`):
+- **Prompt** (`importer/prompts/recipe-system.txt`):
   - Rule 4: amounts separated by `｜`/`|` are not a range. Each gets its own row, with the section of its use (a step
     that states the amount shows which use it is). The rows of the first use come before those of the second.
     The model must never merge, drop or add up the amounts, and must warn when a use is unclear.

@@ -45,7 +45,7 @@ tests/               pytest suite
 importer.env.example configuration template for the CLI (placeholders only)
 docs/                requirements, architecture, decisions, findings
 deployment/          Mealie Docker Compose for the HomeLab
-prompts/             prompt templates
+importer/prompts/    prompt templates
 .beads/              Beads configuration (the task database itself is local and git-ignored)
 ```
 
