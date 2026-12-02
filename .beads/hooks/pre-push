@@ -69,8 +69,12 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   if [ -z "$head_sha" ]; then
     head_sha=$(git rev-parse --verify HEAD) || exit 1
   fi
-  if [ "$local_sha" != "$head_sha" ]; then
-    echo >&2 "Local CI: $local_ref ($local_sha) is not HEAD ($head_sha). Check out the commit you want to push and push it separately."
+  if ! local_commit=$(git rev-parse --verify --quiet "$local_sha^{commit}"); then
+    echo >&2 "Local CI: $local_ref ($local_sha) does not point to a commit."
+    exit 1
+  fi
+  if [ "$local_commit" != "$head_sha" ]; then
+    echo >&2 "Local CI: $local_ref points to $local_commit, not HEAD ($head_sha). Check out the commit you want to push and push it separately."
     exit 1
   fi
 done
