@@ -2066,3 +2066,109 @@ A separate vision smoke test sent six retained V3/PT2 JPEGs to the managed stabl
 normal frame prompt and options. All six returned schema-valid observations with the right timestamps.
 Gemma read the Japanese 15 cm long-onion label and identified the finished dish with black olives; the PT2
 observations also misidentified some herbs. This tests raw Gemma through Ollama, independently of the WebUI.
+
+## YouTube Shorts panel (2026-12-02, recipe-822.1)
+
+Baseline at `b9dfc12`, using the managed Ollama Vulkan service (already running at the initial
+`local-ai status`) and a rootless Mealie v3.31.0 bound to loopback. Used a temporary Mealie data
+directory, a non-admin importer account and token, and `RECIPE_ENV_FILE` pointing to a temporary
+file. Ran `uv run recipe import --keep-artifacts --file` on the initial batch and two supplemental
+samples. All eight scored Shorts and both screening pilots published. Production Mealie and the
+normal importer env file were untouched. Removed the throwaway container, image, data and
+local review artifacts; left the pre-existing Ollama service running.
+
+### Sources and frame coverage
+
+The recipe locations below are based on the source footage, captions, descriptions and eligible
+comments. For comment screening, used `yt-dlp --skip-download --write-comments --extractor-args
+"youtube:max_comments=20,all,0,0;comment_sort=top" -J` and inspected only uploader or pinned
+entries. No other users’ text or names were retained. “Scene hits” counts FFmpeg scene scores
+above 0.28 on the retained video scaled to 180 px wide. It indicates editing density; it can
+count motion and miss overlay changes. Compared the actual stage-1 frames against one-second
+visual previews and captions; frames were sent at 0 s, 10 s, 20 s, and so on.
+
+| Short (public ID) | Duration | Where the recipe lives | Frames sent / scene hits | What the grid missed |
+|---|---:|---|---:|---|
+| [Chicken gnocchi soup (owner)](https://www.youtube.com/shorts/Xl_hwp62mdA) | 94 s | English speech and burnt-in subtitles; description just names the dish | 10 / 49 | Several short additions between frames, including tomato paste and butter; narration carried the order |
+| [Chicken broccoli stir-fry](https://www.youtube.com/shorts/lxt-mNouhSM) | 51 s | English speech, burnt-in subtitles and full measured description | 6 / 28 | Baking-soda cue around 16–17 s and most of the sauce mix at 22–29 s |
+| [Chickpea curry](https://www.youtube.com/shorts/K8nXED9LfmA) | 43 s | English speech, burnt-in subtitles and full measured description | 5 / 26 | Baking-soda addition and parts of the boil/simmer sequence; description preserved timing |
+| [Curau de milho](https://www.youtube.com/shorts/kL8VwzRQDVg) | 60 s | Brazilian Portuguese speech and measured description | 6 / 20 | Sieving at 33–38 s and the margarine addition at 42–47 s |
+| [Marinated egg](https://www.youtube.com/shorts/nEvrPn18Aas) | 37 s | English speech and demonstration, empty description | 4 / 14 | Boiling, ice bath and vacuum-sealing; narration preserved the six-minute boil |
+| [Torched strawberry](https://www.youtube.com/shorts/5hOnPVx-lnw) | 27 s | Demonstration, brief English reactions, mirrored jar label; empty description | 3 / 12 | Torch at about 14–15 s |
+| [Chocolate pastry sticks](https://www.youtube.com/shorts/x-RcY7Z9aio) | 24 s | Music soundtrack with no detected narration; Korean overlays and a short description with ingredients and air-fryer directions | 3 / 6 | Microwave 30 s at about 3–5 s, wrapper cut and roll at 12–14 s, and 180 °C overlay at 15–17 s |
+| [Cajun chicken fettuccine](https://www.youtube.com/shorts/gv_CPqTrlaY) | 21 s | Full measured recipe **only** in a pinned uploader comment; empty description; video shows an abbreviated montage with intro text | 3 / 29 | Seasoning and searing at 7–8 s, adding pasta at 13 s, slicing chicken at 18 s |
+
+### Published recipe accuracy
+
+Same method as the final end-to-end check: numerator is correct published rows, with the right
+ingredient, structured amount/unit where stated, and section/use; denominator is emitted rows.
+Omitted rows are listed separately. A link counts when it lands on the action or its narration
+(including a short lead-in); steps without links are counted separately. Warnings are counts of
+saved draft warnings, including false positives. Reviewed each linked position and the visible
+content of selected and excluded pictures.
+
+| Short | Ingredient rows | Correct / linked steps | Unlinked steps | Warnings | Missing, invented or misplaced content |
+|---|---:|---:|---:|---:|---|
+| Soup | 21 / 24 | 12 / 21 | 0 | 20 | Lost stated measures for a head of garlic and a pack of gnocchi; duplicated cooked chicken as a row. At 00:25 the garlic-chop link shows cooked chicken, at 01:02 the cook-down link shows paste being added, and at 01:20 the simmer link shows cheese being grated. |
+| Stir-fry | 12 / 12 | 4 / 5 | 0 | 1 | No separate 1¼ cups water row: the amount stays buried in the broccoli source text and water appears in the method. The white-pepper row retains “dash” in its source wording despite the warning. At 00:34 the add-to-pan link still shows broccoli blanching. |
+| Chickpea curry | 19 / 21 | 1 / 1 | 5 | 4 | Oil **or** ghee became two required 3 tbsp rows. Onion amount is present despite its warning; three serving amounts were unstated. |
+| Curau | 6 / 6 | 4 / 6 | 0 | 3 | The blending link lands on pouring into the sieve, and the margarine link lands before that addition. Two false quantity warnings; one warning records the 240 ml cup convention. |
+| Egg | 4 / 4 | 2 / 4 | 0 | 4 | Missed peeling and the five-hour marinade; “seal it up and back” garbles vacuum-sealing. The ice-bath link lands on the intro and the sealing link on soy sauce being added. |
+| Strawberry | 1 / 4 | — (0 linked) | 1 | 5 | Mistook marshmallow fluff for cream, invented wine and mint, wrote an unsupported cream-pouring step, and omitted dipping and torching. |
+| Pastry | 2 / 2 | 1 / 2 | 1 | 3 | Omitted the 30 s microwave melt and cutting the wrappers. The rolling link lands on the finished snack. The description preserved 180 °C and the doneness cue. |
+| Fettuccine | 0 / 8 | — (0 linked) | 3 | 9 | Expected comment miss: no measured ingredient rows, brown-butter stage or searing/pasta times. Inferred onions and a composite cream sauce in place of its ingredients; labelled seared chicken as grilled. |
+
+Overall: **65/81** ingredient rows correct, **24/39** published links on the corresponding action,
+and **10** steps without links. These eight examples are diagnostic, not a population estimate.
+
+### Covers and saved step pictures
+
+The source metadata offered 1080×1920 video on all eight. The importer’s `height<=480`
+download selection used 240×426 for extracted pictures and covers. Saved frame pictures stayed
+upright. The two thumbnail fallbacks were 1280×720 with dark side panels already present in
+the thumbnails; Mealie did not add those panels. Reviewed the selected cover and step stills
+visually and checked asset counts against Mealie.
+
+| Short | Cover | Step pictures | Visual check |
+|---|---|---:|---|
+| Soup | Thumbnail | 6 | Finished soup, with side panels. Garlic and grating pictures match; the last picture shows gnocchi going in before the final stir; some pictures capture an adjacent action or its result. |
+| Stir-fry | 00:10 | 4 | Spoonful in front of presenter with burnt-in text. Rinsed chicken, onions in pan, glossy sauce and serving/eating stills follow the method. |
+| Chickpea curry | 00:40 | 1 | Finished curry with yogurt and overlaid text. The step picture shows the aromatics stage. |
+| Curau | 00:10 | 2 | Finished curau. Step pictures show adding ingredients to the blender and cooking the mixture. |
+| Egg | Thumbnail | 0 | Landscape thumbnail centers on the presenter with side panels; it is a poor dish cover. |
+| Strawberry | 00:20 | 1 | Presenter with a partially eaten strawberry. The picture shows a dipped berry and the jar, not the claimed pouring action. |
+| Pastry | 00:20 | 1 | Finished sticks. The picture shows piping chocolate; the proposed rolling still was not saved and shows the finished snack. |
+| Fettuccine | 00:20 | 2 | Finished pasta with sliced chicken. The step pictures show the pan with aromatics and the finished pasta from the intro; neither verifies onions, and the intro still does not show the actual mixing stage. |
+
+### Import resources
+
+Rows are in run order. VRAM is the sampled total peak and the importer run’s rise above its
+starting sample, rather than an isolated GPU allocation. RAM is the importer process and
+largest subprocess high-water marks reported by the CLI; the initial batch reused one process.
+Stored images include the Mealie cover variants and step assets.
+
+| Video ID | Time (s) | VRAM peak / rise (GiB) | RAM importer / subprocess (MiB) | Temp peak (MiB) | Stored images (bytes) |
+|---|---:|---:|---:|---:|---:|
+| `Xl_hwp62mdA` | 108.8 | 12.26 / +8.28 | 52.7 / 288.4 | 8.3 | 134,678 |
+| `lxt-mNouhSM` | 28.8 | 12.26 / +9.46 | 56.1 / 288.4 | 6.7 | 77,872 |
+| `K8nXED9LfmA` | 32.5 | 12.19 / +9.28 | 149.1 / 289.2 | 16.2 | 46,216 |
+| `kL8VwzRQDVg` | 24.5 | 12.24 / +9.37 | 149.1 / 289.4 | 7.1 | 47,090 |
+| `YhpTPuN16MQ` (pilot) | 27.3 | 12.23 / +9.33 | 149.1 / 289.4 | 7.1 | 137,062 |
+| `nEvrPn18Aas` | 19.4 | 12.23 / +9.39 | 149.1 / 289.8 | 5.0 | 56,298 |
+| `5hOnPVx-lnw` | 18.8 | 12.10 / +9.35 | 171.7 / 290.1 | 14.6 | 34,074 |
+| `-N0BW1taFD0` (pilot) | 38.4 | 12.07 / +9.30 | 171.7 / 290.1 | 16.0 | 205,056 |
+| `x-RcY7Z9aio` | 15.9 | 12.05 / +9.34 | 45.6 / 289.4 | 3.1 | 22,414 |
+| `gv_CPqTrlaY` | 21.3 | 12.00 / +8.14 | 46.0 / 288.5 | 3.1 | 84,586 |
+
+The Portuguese banana cake pilot (`YhpTPuN16MQ`, 60 s, 6 frames / 22 scene hits) duplicated
+the narrated-plus-description category. The kingfish pilot (`-N0BW1taFD0`, 182 s, 19 / 13)
+had a complete uploader recipe with `is_pinned=false` in yt-dlp despite the title calling it
+pinned; the video also narrates the recipe, so it was unsuitable for the comment-only slot.
+Whisper returned no speech for that pilot despite 43 automatic caption lines; the published
+draft generalized the fish to “meat” and mistook coconut for salt. Neither pilot enters the
+accuracy totals.
+
+Follow-ups: creator comments (`recipe-822.2`), short-video sampling (`recipe-822.4`), portrait
+detail (`recipe-822.5`), packed ingredient lines (`recipe-822.6`), and unsupported inferences
+(`recipe-822.7`), and the Kingfish no-speech result (`recipe-822.8`). Link/picture and
+substitution evidence is appended to the existing `recipe-d81.7` and `recipe-d81.8`.
