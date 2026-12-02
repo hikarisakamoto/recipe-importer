@@ -2008,6 +2008,7 @@ acceptance of an exact transcript marker. Unlinked steps are reported separately
   (`recipe-i8j.54`). The ignored opening is black, as expected (`recipe-i8j.22`).
 
 2026-12-02 (`recipe-i8j.53`): A read-only validator replay of the retained PT2 rows removed all eight section-qualified warnings and kept both genuine missing-quantity warnings.
+2026-12-02 (`recipe-i8j.54`): Quantity validation accepts `metade` as ½ and `folhas` as leaf/leaves; checks against the retained PT2 captions for pepper and saved wording for bay leaves still warned on altered quantities or units.
 
 ### Covers and saved step pictures
 

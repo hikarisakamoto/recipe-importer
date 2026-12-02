@@ -410,7 +410,7 @@ _NUMBER_WORDS = {
     **{word: 10 * tens for tens, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)},
     "half": 0.5, "quarter": 0.25, "couple": 2, "dozen": 12,
     "um": 1, "uma": 1, "dois": 2, "duas": 2, "três": 3, "quatro": 4, "cinco": 5, "seis": 6, "sete": 7, "oito": 8,
-    "nove": 9, "dez": 10, "meio": 0.5, "meia": 0.5,
+    "nove": 9, "dez": 10, "meio": 0.5, "meia": 0.5, "metade": 0.5,
 }
 _KANJI_NUMBERS = dict(zip("一二三四五六七八九", range(1, 10))) | {"十": 10, "百": 100}
 _KANA_NUMBERS = {"ひとつ": 1, "ふたつ": 2, "みっつ": 3, "よっつ": 4, "いつつ": 5}
@@ -427,6 +427,7 @@ _UNIT_WORDS = [{comparable(word) for word in words} for words in (
     ("lb", "pound"),
     ("oz", "ounce"),
     ("clove", "片", "dente"),
+    ("leaf", "leaves", "folha"),
     ("pinch", "つまみ", "pitada"),
     ("piece", "個", "切れ", "pedaço"),
     ("slice", "枚", "fatia"),

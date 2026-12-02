@@ -382,6 +382,9 @@ def first_ingredient(name, quantity, unit, original_text):
     ("uma xícara e meia de leite", 1.5, "cup"),
     ("duas colheres de sopa de azeite", 2, "tbsp"),
     ("meia xícara de açúcar", 0.5, "cup"),
+    ("metade da pera", 0.5, None),
+    ("4 folhas de hortelã", 4, "leaf"),
+    ("4 folhas de hortelã", 4, "leaves"),
     ("3 dentes de alho", 3, "clove"),
     ("1,5 kg de frango", 1.5, "kg"),
     # ranges by their lower bound, unsure numbers by each reading, thirds rounded
@@ -408,6 +411,10 @@ def test_quantity_stated_in_its_source_wording_passes(original_text, quantity, u
      'Check the quantity of rice: "cups" is not in its source wording "米 2合".'),
     ("flour", 15, "g", "1,500 g flour",
      'Check the quantity of flour: 15 is not in its source wording "1,500 g flour".'),
+    ("pear", 1, None, "metade da pera",
+     'Check the quantity of pear: 1 is not in its source wording "metade da pera".'),
+    ("mint", 5, "tsp", "4 folhas de hortelã",
+     'Check the quantity of mint: 5 and "tsp" are not in its source wording "4 folhas de hortelã".'),
 ])
 def test_quantity_or_unit_missing_from_its_source_wording_is_warned(name, quantity, unit, original_text, warning):
     data = first_ingredient(name, quantity, unit, original_text)
