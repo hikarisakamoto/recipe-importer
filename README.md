@@ -1,0 +1,407 @@
+# Local YouTube Recipe Library
+
+Turns YouTube cooking videos into recipes in a self-hosted [Mealie](https://mealie.io) instance on the LAN.
+All inference runs locally (Ollama on the main computer); Mealie on the HomeLab stays usable when the main computer
+is off.
+
+**Status:** Phase 1 (end-to-end vertical slice). The `recipe` CLI imports one YouTube video at a time.
+Maintainers track progress in a private Beads database.
+
+## How it fits together
+
+| Machine | Runs | Owns |
+|---|---|---|
+| HomeLab (always on) | Mealie via Docker Compose, SQLite, local image storage | Recipes, images, users, search, backups |
+| Main computer | `recipe` CLI, yt-dlp, FFmpeg, whisper.cpp, Ollama | Temporary media and local model files |
+
+Details: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Requirements: [docs/PROJECT.md](docs/PROJECT.md).
+Decisions: [docs/decisions/](docs/decisions/). Investigation results: [docs/FINDINGS.md](docs/FINDINGS.md).
+
+## Repository layout
+
+```text
+AGENTS.md            instructions for every coding agent (CLAUDE.md just imports it)
+importer/            the `recipe` CLI (Python package)
+tests/               pytest suite
+importer.env.example configuration template for the CLI (placeholders only)
+docs/                requirements, architecture, decisions, findings
+deployment/          Mealie Docker Compose for the HomeLab
+prompts/             prompt templates
+.beads/              Beads configuration (the task database itself is local and git-ignored)
+```
+
+## Install
+
+Mealie on the HomeLab first, then the importer on the main computer.
+
+### HomeLab: Mealie
+
+Follow [deployment/README.md](deployment/README.md): deploy with Docker Compose, then at first start change the default
+admin, create the non-admin importer user with **Can organize group data**, and create its API token; set up the
+nightly backups. Mealie is published on the HomeLab's LAN address only ([Network and firewall](#network-and-firewall)).
+
+### Main computer: the importer
+
+Tested on an Arch-based system (Omarchy) with an AMD GPU running Vulkan ([docs/FINDINGS.md](docs/FINDINGS.md) §1);
+other distributions name the packages differently. Everything comes from system packages, with no user-space builds
+([ADR 0005](docs/decisions/0005-transcript-sources-and-asr-engine.md)).
+
+1. System packages (asks for your password):
+
+   ```bash
+   sudo pacman -S --needed yt-dlp nodejs ffmpeg whisper-cpp ggml-vulkan vulkan-radeon ollama ollama-vulkan uv
+   ```
+
+   yt-dlp needs Node.js for YouTube; `whisper-cpp` with `ggml-vulkan` provides `whisper-cli` on the GPU;
+   `vulkan-radeon` is the AMD Vulkan driver; Ollama 0.40.7 and 0.40.18 were tested
+   ([ADR 0004](docs/decisions/0004-model-and-inference-settings.md)). Leave out any package whose tool you already
+   have from elsewhere (for example uv through mise), so that only one copy is installed.
+   Rotating EXIF-oriented WebP thumbnails requires FFmpeg 9 or newer; FFmpeg 8.0 and 6.1 leave them unrotated
+   (YouTube thumbnails normally have no EXIF orientation).
+
+2. Ollama, on loopback only. Either run `ollama serve` as your user in a terminal of its own (models in
+   `~/.ollama/models`), or enable the packaged system service with `sudo systemctl enable --now ollama` (models in
+   `/var/lib/ollama`); `recipe` does not start Ollama. Then pull the model:
+
+   ```bash
+   ollama pull gemma4:12b    # about 8 GB
+   ```
+
+   Ollama listens on `127.0.0.1:11434` by default. Leave `OLLAMA_HOST` unset so that it stays there.
+
+3. The importer, from a checkout of this repository. It needs Python 3.12 or newer; uv downloads one if the system
+   has none.
+
+   ```bash
+   git clone <repository-url> ~/recipe-importer
+   cd ~/recipe-importer
+   uv tool install -e .     # puts `recipe` on PATH (~/.local/bin); -e keeps it pointing at this checkout
+   recipe --version
+   ```
+
+   If the shell does not find `recipe`, run `uv tool update-shell` and open a new terminal. Code changes in the
+   checkout take effect immediately. After a dependency change, run `uv tool install -e . --reinstall`.
+
+4. The env file with the Mealie URL and the importer user's token: see [Configuration](#configuration).
+
+5. The final check: `recipe doctor` ([Check the setup](#check-the-setup)) should print only `OK` lines. Before the
+   first import, a warning that the Whisper models are not downloaded yet is expected: the first import that needs
+   Whisper downloads them (~0.9 GB).
+
+## Configuration
+
+Secrets never go into git. Copy the `*.env.example` templates to `.env` files and fill them in locally.
+
+- Mealie (HomeLab): [deployment/README.md](deployment/README.md) — deploy, first start, importer user, advisory
+  watch and upgrade with a backup.
+- Importer (main computer): environment variables, or the same keys in an env file outside the repository.
+
+In Mealie, create a dedicated **non-admin** importer user with **Can organize group data** enabled. This permission
+is needed to create missing units and foods; leave management and invitation permissions off. Create an API token
+for that user and set `RECIPE_MEALIE_TOKEN`.
+
+```bash
+mkdir -p ~/.config/recipe
+cp importer.env.example ~/.config/recipe/importer.env
+chmod 600 ~/.config/recipe/importer.env   # then edit it
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RECIPE_MEALIE_URL` | none | Mealie base URL as reached from the main computer |
+| `RECIPE_MEALIE_TOKEN` | none | API token of the dedicated non-admin importer user (secret, never logged) |
+| `RECIPE_OLLAMA_URL` | `http://127.0.0.1:11434` | Local Ollama server |
+| `RECIPE_OLLAMA_MODEL` | `gemma4:12b` | Model ([ADR 0004](docs/decisions/0004-model-and-inference-settings.md)) |
+| `RECIPE_WORK_ROOT` | `$XDG_CACHE_HOME/recipe` (`~/.cache/recipe`) | Managed area for temporary import directories (absolute path, `~` allowed) |
+| `RECIPE_RETENTION_DAYS` | `7` | Days before `recipe cleanup` removes a retained import directory (0–3650) |
+| `RECIPE_MAX_VIDEO_MINUTES` | `60` | Longest video to import (1–60) |
+| `RECIPE_MAX_DOWNLOAD_MB` | `512` | Largest video download in MiB, estimated from the metadata (1–512) |
+| `RECIPE_MAX_FRAMES` | `60` | Most frames sampled from a video for the model (1–60) |
+| `RECIPE_MAX_TEMP_DISK_MB` | `2048` | Most temporary disk one import may need, in MiB (64–2048) |
+| `RECIPE_MAX_STEP_IMAGES` | `10` | Most step pictures published in one recipe, besides the cover (0–10; 0 publishes none) |
+| `RECIPE_ENV_FILE` | `$XDG_CONFIG_HOME/recipe/importer.env` (`~/.config/recipe/importer.env`) | Env file to read; must exist when set explicitly |
+
+The first four `RECIPE_MAX_*` limits are checked before anything expensive: duration, download size and temporary
+disk right after the metadata is fetched, before the video download; the frame cap when frames are sampled (a longer
+video gets the same number of frames, spread further apart). A video over a limit fails with an error naming the
+setting. These can only be lowered: the defaults are the values the prompt budget was measured for (ADR 0006).
+Besides the cap, the import also stops when its estimated temporary disk need (twice the download while yt-dlp merges
+the streams, plus the audio for Whisper and 64 MiB for frames and small files) exceeds the free space in the work
+root. `RECIPE_MAX_STEP_IMAGES` caps the step pictures Mealie stores per recipe (see [Step pictures](#step-pictures));
+it too can only be lowered.
+
+Precedence: environment variable, then env file, then default. Empty values count as unset. The env file holds one
+`KEY=VALUE` per line with whole-line `#` comments; an `export ` prefix and surrounding quotes are accepted, nothing
+is expanded. Commands that talk to Mealie stop with a message naming any missing setting.
+
+## Check the setup
+
+```bash
+recipe doctor
+```
+
+Checks everything an import needs and prints one line per check, `OK`, `WARN` (it works, but read the advice) or
+`FAIL`, with what to fix; the exit status is 1 if any check fails:
+
+- **Configuration**: the settings are valid (including the `RECIPE_MAX_*` limits, which it lists) and the env file is
+  not readable by other users.
+- **yt-dlp** with Node.js, **FFmpeg** (`ffmpeg` and `ffprobe`): installed and running; their versions are shown.
+- **Whisper**: `whisper-cli` is installed and the pinned models are in `$XDG_DATA_HOME/recipe/models` and verified
+  (missing ones are only a warning: the first import that needs Whisper downloads them).
+- **Ollama**: reachable at `RECIPE_OLLAMA_URL`, with `RECIPE_OLLAMA_MODEL` pulled.
+- **GPU lock**: `$XDG_RUNTIME_DIR/recipe-gpu.lock` can be opened; a warning if a job holds it right now.
+- **Work root**: writable, with at least `RECIPE_MAX_TEMP_DISK_MB` free (less is a warning).
+- **Log**: the log location can be written (if not, commands run without the log: a warning).
+- **Mealie**: reachable, and its version: v3.31.x passes; another version is a warning (the publisher was verified on
+  v3.31 only); anything older than v3.31.0 fails (that release fixed 21 security advisories).
+- **Mealie user**: the token works, and its user may organize group data (otherwise it fails: publishing could not
+  create units and foods); a warning if the user is an admin.
+
+The doctor only reads: it downloads, pulls, loads and creates nothing and does not write the log. Ollama gets
+`GET /api/version` and `GET /api/tags`; Mealie gets `GET /api/app/about` (without the token) and
+`GET /api/users/self`. The token is never printed.
+
+## Network and firewall
+
+Nothing can be reached from the internet: Mealie listens on the LAN only and Ollama on loopback only, and only
+outbound connections leave the LAN ([docs/PROJECT.md](docs/PROJECT.md) §15).
+
+| Connection | From → to | Details |
+|---|---|---|
+| Importer → Mealie | main computer → `<homelab-ip>` | TCP 9925, HTTP, API token in the `Authorization` header |
+| Browsers → Mealie | LAN devices → `<homelab-ip>` | TCP 9925, HTTP, Mealie login |
+| Importer → Ollama | main computer → `127.0.0.1` | TCP 11434, loopback only |
+| Outbound | main computer → internet | HTTPS: YouTube (yt-dlp), Hugging Face (Whisper models, once), Ollama registry (`ollama pull`) |
+| Outbound | HomeLab → internet | HTTPS: `ghcr.io` (Mealie image, when pulling) |
+
+Nothing connects to the main computer: the importer listens on no port, and Mealie never fetches from it (the importer
+uploads the cover). Mealie on the LAN is plain HTTP, so the token and the recipes cross the LAN unencrypted, and
+Mealie serves recipe images without a login (`/api/media/*`): run it on a trusted home LAN only.
+
+- **HomeLab.** Mealie's port is published on the LAN address only (`MEALIE_BIND_ADDR=<homelab-ip>`; without it the
+  compose file falls back to loopback). Docker writes its own iptables rules for published ports, which ufw's rules
+  do not cover, so ufw cannot restrict port 9925: the bind address is the control. Never bind it to `0.0.0.0`.
+  Give the HomeLab a DHCP reservation on the router: after an address change Docker can no longer bind the port and
+  Mealie does not start.
+- **Router.** No port forwarding to the HomeLab or the main computer.
+- **Main computer.** Ollama listens on `127.0.0.1:11434` only: leave `OLLAMA_HOST` unset, also in any systemd
+  override for the service. The importer needs no inbound firewall rule.
+
+Check (the Local Address column of `ss` must show exactly the address given):
+
+```bash
+ss -ltn 'sport = :9925'                       # on the HomeLab: <homelab-ip>:9925, never 0.0.0.0, * or [::]
+ss -ltn 'sport = :11434'                      # on the main computer: 127.0.0.1:11434, never 0.0.0.0, * or [::]
+curl -s http://<homelab-ip>:9925/api/app/about   # on the main computer: Mealie's version, "allowSignup":false
+recipe doctor                                 # on the main computer: everything an import needs
+```
+
+On the router, check that no port forwarding rule exists for either machine.
+
+### After a network change
+
+A new router, another subnet, or a new address for the HomeLab:
+
+1. On the router: a DHCP reservation for the HomeLab's address, and no port forwarding.
+2. On the HomeLab, set the address in `~/recipe-mealie/.env` (`MEALIE_BIND_ADDR=<homelab-ip>`,
+   `MEALIE_BASE_URL=http://<homelab-ip>:9925`) and recreate the container with the new binding:
+
+   ```bash
+   cd ~/recipe-mealie
+   docker compose --env-file .env up -d
+   docker inspect -f '{{.State.Health.Status}}' recipe-mealie   # wait for "healthy"
+   ss -ltn 'sport = :9925'                                      # <homelab-ip>:9925 only
+   ```
+
+3. On the main computer, set `RECIPE_MEALIE_URL=http://<homelab-ip>:9925` in `~/.config/recipe/importer.env`, then
+   run `ss -ltn 'sport = :11434'` and `recipe doctor`.
+
+Links that contain the old address (bookmarks, recipe links printed by earlier imports) stop working; Mealie builds
+new links from `MEALIE_BASE_URL`.
+
+## Import a recipe
+
+Ollama must be running with the configured model ([Install](#install)); `recipe` does not start it.
+
+```bash
+recipe import 'https://www.youtube.com/watch?v=VIDEO_ID'
+recipe import 'https://www.youtube.com/watch?v=VIDEO_ID' --keep-artifacts
+recipe import 'https://www.youtube.com/watch?v=VIDEO_ID' --force   # even if Mealie already has it
+recipe import 'https://youtu.be/VIDEO_ID_1' 'https://youtu.be/VIDEO_ID_2'
+recipe import --file urls.txt     # one URL per line; blank lines and lines starting with # are skipped
+```
+
+If Mealie already has a recipe from the video (same canonical YouTube URL as its source), the import is skipped
+before anything is downloaded: the command prints that recipe's link and exits 0. If Mealie cannot be asked, the
+import fails instead of risking a duplicate. `--force` skips this check and imports anyway: the result is published
+as a new recipe next to the existing one, which is never changed or deleted (delete it in Mealie if you no longer
+want it). When the forced import produces exactly the same recipe and cover as before, the existing recipe's link is
+returned instead of a copy.
+
+Several URLs (the arguments first, then the `--file` lines) are imported one at a time; options go before or after
+all URLs. A failed import does not stop the others. Progress and errors go to stderr; at the end, stdout lists each
+URL as `imported: URL -> recipe link`, `skipped: URL -> recipe link (already in Mealie)`, `failed: URL (reason)` or
+`not started: URL`, then the totals. The exit
+status is 1 if any import failed. Ctrl-C or SIGTERM stops the batch after the current import's cleanup, and the
+summary still lists what was not started.
+
+Each import ends with a resource line on stderr, also when it fails, for example (illustrative values):
+
+```text
+Resources: 103.4 s; VRAM peak 12.26 GiB (+9.04 GiB since the start); RAM peak 156.5 MiB importer, 288.3 MiB largest subprocess; temp disk peak 62.7 MiB.
+```
+
+- **Time**: wall time of the import, including any wait for the shared GPU lock.
+- **VRAM**: the AMD card's VRAM in use (amdgpu sysfs, sampled every 0.5 s), so it includes the desktop and anything
+  else on the GPU. The increase since the start is the import's share, mostly Ollama's model.
+- **RAM**: the importer's peak RSS, and that of its largest subprocess (yt-dlp, FFmpeg, whisper-cli). Ollama runs as a
+  separate service and is not included. In a batch, both are peaks since the command started.
+- **Temp disk**: the largest size of the import directory, sampled every 0.5 s.
+
+Without an amdgpu card the line says that VRAM was not measured.
+
+For a single URL the command prints the Mealie recipe URL on success. If no suitable manual subtitles exist, the
+first import that needs Whisper downloads and verifies its transcription and voice activity detection models
+(~0.9 GB) in `$XDG_DATA_HOME/recipe/models` (`~/.local/share/recipe/models` by default). Later imports reuse
+verified files.
+If YouTube lists manual subtitles but they cannot be downloaded or read (for example an HTTP 403 refusal, or an empty
+or malformed file), or they have no spoken lines (only sound tags such as [Music]), the import continues as if there
+were none; the command prints a warning naming the cause on stderr and adds it to the recipe's warnings.
+If Whisper is unavailable (whisper-cli missing, or its models cannot be obtained or verified), YouTube's automatic
+captions become the transcript when they could be downloaded; the command then prints a warning on stderr and adds
+it to the recipe's warnings. Without such captions the import fails.
+
+If the video or audio download fails with HTTP 403, rerun `recipe import` once to fetch fresh media URLs.
+If it still fails, check whether you can play the video on YouTube.
+
+Temporary files are removed by default. If an import fails after saving `recipe.json`, the command keeps it, the
+cover and the step pictures (if present). `--keep-artifacts` keeps all files for debugging. The command reports any
+retained directory on stderr.
+
+### Step pictures
+
+Besides the cover, a step gets a picture only when it adds something: the model picks, for each step, a frame that
+shows it, and the importer then leaves out a frame that is the cover's or an earlier step's, and one that shows
+nearly the same shot as the cover or the previous step picture. If more remain than `RECIPE_MAX_STEP_IMAGES`, it keeps
+that many, spread evenly over the recipe. Each picture is the frame taken again from the video, at most 960 px on its
+longest edge and never enlarged, as WebP quality 75 without metadata: 9–62 KB (median 18 KB) for the frames of test
+video V1 at 854×480 ([docs/FINDINGS.md](docs/FINDINGS.md) §5).
+Mealie stores it as uploaded, as a recipe asset shown inside the step; the recipe's separate asset list is hidden,
+since it would only repeat the step pictures.
+
+A failed import keeps its step pictures (`step-<n>.webp`) next to `recipe.json`, so a retry with `recipe publish`
+publishes them too.
+
+## Using it from OpenCode
+
+In the OpenCode TUI, run the CLI in shell mode, with the URL in single quotes:
+
+```text
+!recipe import 'https://www.youtube.com/watch?v=VIDEO_ID'
+```
+
+This calls no model and OpenCode does not expand anything in it: the line goes to your shell as you typed it, and
+the output appears in the session. The CLI accepts only an http(s) YouTube video URL with one valid 11-character
+video id and refuses anything else before any work; it passes on only the canonical watch URL rebuilt from that id,
+never through a shell. Everything else works as described above, and the CLI needs no OpenCode.
+
+There is deliberately no `/recipe-import` slash command: OpenCode 2.4.3 runs any `` !`…` `` it finds in a slash
+command's arguments as a shell command, so text pasted as the URL could run code.
+
+## Retry a failed publication
+
+When publishing fails (for example, Mealie is unreachable), the import prints the command that retries it from the
+kept `recipe.json`, `cover.png` and step pictures (`step-<n>.webp`):
+
+```bash
+recipe publish ~/.cache/recipe/import-<UTC time>-<video id>-<random>/recipe.json
+```
+
+Nothing is downloaded, transcribed or inferred, so Ollama does not need to run. The command prints the recipe URL
+and then removes the import directory; `--keep-artifacts` keeps it. While it runs, `recipe cleanup` and other
+retries leave that directory alone. If publishing fails again, the directory stays for another retry until it
+expires. A `recipe.json` outside the work root is published as it is, with the `cover.png` and `step-<n>.webp`
+files next to it if present, and nothing is removed.
+
+## Storage
+
+```bash
+recipe storage
+```
+
+Prints the disk space the importer uses on this computer: the work root (retained import directories) and the
+downloaded Whisper models. Then, when `RECIPE_MEALIE_URL` and `RECIPE_MEALIE_TOKEN` are set, the image storage in
+Mealie: the total and average, and one line per imported recipe (largest first) with its size, title and link.
+Mealie keeps three WebP files per cover, about 78 KB in all ([docs/FINDINGS.md](docs/FINDINGS.md) §4), plus each
+step picture as uploaded; a recipe with neither shows 0. The recipe text in Mealie's database is not included, since
+the API does not report it.
+
+Imported recipes are those the importer published (a canonical YouTube source URL and the importer's mark); the
+command only reads from Mealie, downloading each image file to count its bytes. The local lines are printed first:
+if Mealie cannot be read, the command still shows them, reports the Mealie error on stderr and exits 1.
+
+## Clean up retained files
+
+Retained import directories, and those left by a crash or a restart, stay in the work root until you remove them:
+
+```bash
+recipe cleanup --dry-run                # list what would be removed
+recipe cleanup                          # remove directories older than RECIPE_RETENTION_DAYS
+RECIPE_RETENTION_DAYS=0 recipe cleanup  # remove every directory no import is using
+```
+
+Age counts from the creation time in the directory name (`import-<UTC time>-<video id>-<random>`). The command
+lists every import directory with what it did. It never touches a running import or publish retry (each holds a
+lock that the kernel releases if the process dies), anything outside the work root, or anything the importer did not
+create.
+It reports such entries on stderr and leaves them alone. The exit status is 1 only if an expired directory could not
+be removed; a later run retries it.
+
+## Logs
+
+Every command that does work (`import`, `publish`, `cleanup`, `storage`; not `doctor`) appends diagnostics to
+`$XDG_STATE_HOME/recipe/importer.log` (default `~/.local/state/recipe/importer.log`, private to your user). The file
+rotates at 256 KiB and three older files are kept, so the logs never exceed about 1 MiB.
+
+The log holds operation names, video IDs, timings, sizes, HTTP status codes, outcomes, the exception type of a
+failure and each import's resource line. It never holds the Mealie token, authorization headers, URLs, error
+messages, recipe or request bodies, tool output, transcripts or media; the token, authorization headers and URLs are
+also redacted as a safeguard. The full error message is printed on stderr instead.
+
+A log that cannot be written never fails a command: it prints one warning on stderr and carries on without the log.
+
+## Development
+
+Contribute via pull requests to the public `recipe-importer` repository. Follow [AGENTS.md](AGENTS.md) and
+run the tests before submitting. Private Beads access is optional for code contributions; maintainers can follow
+[ADR 0008](docs/decisions/0008-public-code-repository.md#configure-beads-locally) to set it up in a new clone.
+
+```bash
+uv run pytest     # test suite (creates .venv from uv.lock on first run)
+uv run recipe --help   # run the CLI from the checkout without installing it
+```
+
+Dependencies are declared in `pyproject.toml` and pinned in `uv.lock` (both committed).
+
+### CI and the local pre-push hook
+
+Public GitHub Actions runs pytest with locked dependencies on standard GitHub-hosted `ubuntu-26.04` runners on pushes and
+pull requests, using Python 3.12 and the version in `.python-version`. To enable the matching local pre-push
+checks, run this from the root of a fresh clone:
+
+```bash
+git config core.hooksPath .beads/hooks
+```
+
+The hook skips deletion-only and no-op pushes. For other pushes, every ref being created or updated must
+point directly at the current `HEAD`, and the working tree must be clean. Check out the commit you want
+to push and push it separately if needed. A failure on either Python version blocks the push.
+To run the same checks manually:
+
+```bash
+uv run --locked --isolated --python 3.12 pytest
+uv run --locked --isolated --python "$(cat .python-version)" pytest
+```
+
+uv downloads missing Python versions as needed. The isolated runs use `uv.lock` and leave your
+usual `.venv` alone.

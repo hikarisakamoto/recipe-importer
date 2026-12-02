@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "contradictions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ingredient": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "string"
+          },
+          "captions": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ingredient",
+          "transcript",
+          "captions"
+        ]
+      }
+    }
+  },
+  "required": [
+    "contradictions"
+  ]
+}

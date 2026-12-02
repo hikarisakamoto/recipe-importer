@@ -1,0 +1,68 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "frames": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "timestampSeconds": {
+            "type": "integer"
+          },
+          "scene": {
+            "type": "string"
+          },
+          "visibleIngredients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "onScreenText": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "quantitiesShown": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "showsFinishedDish": {
+            "type": "boolean"
+          },
+          "nonRecipe": {
+            "type": "boolean"
+          },
+          "coverSuitability": {
+            "type": "integer"
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "timestampSeconds",
+          "scene",
+          "visibleIngredients",
+          "onScreenText",
+          "quantitiesShown",
+          "showsFinishedDish",
+          "nonRecipe",
+          "coverSuitability",
+          "notes"
+        ]
+      }
+    }
+  },
+  "required": [
+    "frames"
+  ]
+}

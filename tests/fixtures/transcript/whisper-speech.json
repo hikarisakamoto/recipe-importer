@@ -1,0 +1,11 @@
+{
+  "result": {"language": "en"},
+  "transcription": [
+    {
+      "offsets": {"from": 1250, "to": 2025},
+      "text": " [Chef] Stir \t well. ",
+      "tokens": [{"text": " Stir", "offsets": {"from": 125, "to": 200}}]
+    },
+    {"offsets": {"from": 2500, "to": 2800}, "text": " \n "}
+  ]
+}

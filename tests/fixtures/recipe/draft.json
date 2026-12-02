@@ -1,0 +1,93 @@
+{
+  "title": "Braised Pork Belly (Kakuni)",
+  "description": "Pork belly simmered until tender in a soy, mirin and sugar glaze.",
+  "servings": 4,
+  "prepTimeMinutes": 15,
+  "cookTimeMinutes": 120,
+  "ingredients": [
+    {
+      "name": "pork belly",
+      "quantity": 500,
+      "unit": "g",
+      "notes": "cut into 5 cm cubes",
+      "section": null,
+      "optional": false,
+      "originalText": "豚バラ肉 500g"
+    },
+    {
+      "name": "soy sauce",
+      "quantity": 3,
+      "unit": "tbsp",
+      "notes": null,
+      "section": "Braising liquid",
+      "optional": false,
+      "originalText": "醤油 大さじ3"
+    },
+    {
+      "name": "mirin",
+      "quantity": 2.5,
+      "unit": "tbsp",
+      "notes": null,
+      "section": "Braising liquid",
+      "optional": false,
+      "originalText": "みりん 大さじ2と1/2"
+    },
+    {
+      "name": "garlic",
+      "quantity": 2,
+      "unit": "clove",
+      "notes": "2-3 cloves, crushed",
+      "section": "Braising liquid",
+      "optional": false,
+      "originalText": "にんにく 2〜3片"
+    },
+    {
+      "name": "salt",
+      "quantity": null,
+      "unit": null,
+      "notes": null,
+      "section": "Braising liquid",
+      "optional": false,
+      "originalText": null
+    },
+    {
+      "name": "spring onion",
+      "quantity": 1,
+      "unit": null,
+      "notes": "thinly sliced, to garnish",
+      "section": "To serve",
+      "optional": true,
+      "originalText": null
+    }
+  ],
+  "steps": [
+    {
+      "instruction": "Cut the pork belly into 5 cm cubes.",
+      "timestampSeconds": 45,
+      "imageTimestampSeconds": 50
+    },
+    {
+      "instruction": "Sear the cubes on all sides until browned.",
+      "timestampSeconds": 188,
+      "imageTimestampSeconds": null
+    },
+    {
+      "instruction": "Add the braising liquid, cover and simmer for 2 hours.",
+      "timestampSeconds": 412,
+      "imageTimestampSeconds": 415
+    },
+    {
+      "instruction": "Garnish with spring onion and serve.",
+      "timestampSeconds": null,
+      "imageTimestampSeconds": null
+    }
+  ],
+  "tags": [
+    "Japanese",
+    "Pork"
+  ],
+  "coverImageTimestampSeconds": 610,
+  "warnings": [
+    "Quantity not stated for salt"
+  ]
+}

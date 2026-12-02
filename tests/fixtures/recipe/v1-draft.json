@@ -1,0 +1,163 @@
+{
+  "title": "Pear and Cheddar Toasts with Radish Salad",
+  "description": null,
+  "servings": null,
+  "prepTimeMinutes": null,
+  "cookTimeMinutes": null,
+  "ingredients": [
+    {
+      "name": "sourdough slices", "quantity": 4, "unit": null,
+      "notes": "cut thick", "section": "Toast", "optional": false, "originalText": null
+    },
+    {
+      "name": "cannellini beans", "quantity": 1, "unit": "cups",
+      "notes": "drained", "section": "Bean spread", "optional": false, "originalText": null
+    },
+    {
+      "name": "lemon juice", "quantity": 1, "unit": "tbsp",
+      "notes": null, "section": "Bean spread", "optional": false, "originalText": null
+    },
+    {
+      "name": "plain yogurt", "quantity": 2, "unit": "tbsp",
+      "notes": null, "section": "Bean spread", "optional": false, "originalText": null
+    },
+    {
+      "name": "pears", "quantity": 0.5, "unit": "lb",
+      "notes": "about two small pears", "section": "Pear topping", "optional": false, "originalText": null
+    },
+    {
+      "name": "dijon mustard", "quantity": 0.5, "unit": "tsp",
+      "notes": null, "section": "Pear topping", "optional": false, "originalText": "about 1/2 tsp Dijon mustard"
+    },
+    {
+      "name": "garlic", "quantity": 1, "unit": "clove",
+      "notes": "grated", "section": "Pear topping", "optional": false, "originalText": null
+    },
+    {
+      "name": "cheddar", "quantity": 1, "unit": "cups",
+      "notes": "coarsely grated", "section": "Pear topping", "optional": false, "originalText": null
+    },
+    {
+      "name": "maple syrup", "quantity": 1, "unit": "tsp",
+      "notes": null, "section": "Pear topping", "optional": false, "originalText": null
+    },
+    {
+      "name": "walnuts", "quantity": 2, "unit": "tbsp",
+      "notes": "chopped", "section": "Pear topping", "optional": false, "originalText": null
+    },
+    {
+      "name": "dried thyme", "quantity": 0.25, "unit": "tsp",
+      "notes": null, "section": "Pear topping", "optional": false, "originalText": null
+    },
+    {
+      "name": "chili flakes", "quantity": null, "unit": null,
+      "notes": "a light scattering", "section": "Pear topping", "optional": false, "originalText": null
+    },
+    {
+      "name": "radishes", "quantity": 6, "unit": null,
+      "notes": null, "section": "Salad", "optional": false, "originalText": null
+    },
+    {
+      "name": "endive", "quantity": 1, "unit": null,
+      "notes": "separate the leaves", "section": "Salad", "optional": false, "originalText": null
+    },
+    {
+      "name": "cucumber", "quantity": 0.5, "unit": null,
+      "notes": null, "section": "Salad", "optional": false, "originalText": null
+    },
+    {
+      "name": "dill", "quantity": 2, "unit": "tbsp",
+      "notes": "roughly chopped", "section": "Salad", "optional": false, "originalText": null
+    },
+    {
+      "name": "sunflower oil", "quantity": 1, "unit": "tbsp",
+      "notes": null, "section": "Cooking", "optional": false, "originalText": null
+    },
+    {
+      "name": "lemon juice", "quantity": 2, "unit": "tbsp",
+      "notes": null, "section": "Dressing", "optional": false, "originalText": null
+    },
+    {
+      "name": "flaky salt", "quantity": null, "unit": null,
+      "notes": "a few flakes", "section": "Finishing", "optional": false, "originalText": null
+    }
+  ],
+  "steps": [
+    {
+      "instruction": "Toast the sourdough lightly on both sides.",
+      "timestampSeconds": 42,
+      "imageTimestampSeconds": 50
+    },
+    {
+      "instruction": "Mash the beans with the yogurt and the first measure of lemon juice.",
+      "timestampSeconds": 57,
+      "imageTimestampSeconds": 60
+    },
+    {
+      "instruction": "Core the pears and cut them into thin wedges.",
+      "timestampSeconds": 73,
+      "imageTimestampSeconds": 80
+    },
+    {
+      "instruction": "Slice the radishes and cucumber and tear the endive into bite-size pieces.",
+      "timestampSeconds": 91,
+      "imageTimestampSeconds": 100
+    },
+    {
+      "instruction": "Cook the pears in the sunflower oil over medium heat until golden on both sides.",
+      "timestampSeconds": 107,
+      "imageTimestampSeconds": 110
+    },
+    {
+      "instruction": "Stir the mustard, garlic, maple syrup, thyme and chili flakes into the pears.",
+      "timestampSeconds": 126,
+      "imageTimestampSeconds": 130
+    },
+    {
+      "instruction": "Take the skillet off the heat and turn on the broiler.",
+      "timestampSeconds": 146,
+      "imageTimestampSeconds": null
+    },
+    {
+      "instruction": "Spread the bean mixture over the toast and arrange the pears on top.",
+      "timestampSeconds": 166,
+      "imageTimestampSeconds": 170
+    },
+    {
+      "instruction": "Scatter the cheddar and walnuts over the pears.",
+      "timestampSeconds": 188,
+      "imageTimestampSeconds": 190
+    },
+    {
+      "instruction": "Broil the toasts until the cheddar bubbles.",
+      "timestampSeconds": 208,
+      "imageTimestampSeconds": 210
+    },
+    {
+      "instruction": "Toss the radishes, cucumber, endive and dill with the remaining lemon juice.",
+      "timestampSeconds": 229,
+      "imageTimestampSeconds": 230
+    },
+    {
+      "instruction": "Season the warm toasts and the salad with flaky salt.",
+      "timestampSeconds": 253,
+      "imageTimestampSeconds": 260
+    },
+    {
+      "instruction": "Serve each toast with a handful of salad.",
+      "timestampSeconds": 276,
+      "imageTimestampSeconds": 280
+    }
+  ],
+  "tags": [
+    "toast",
+    "pear",
+    "cheddar",
+    "salad",
+    "vegetarian"
+  ],
+  "coverImageTimestampSeconds": 300,
+  "warnings": [
+    "Quantity not stated for chili flakes"
+  ]
+}

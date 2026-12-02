@@ -1,0 +1,31 @@
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+*.gate.lock*
+
+# Secrets (configuration templates are *.env.example)
+.env
+*.env
+!*.env.example
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Importer temporary media must never be committed (PROJECT.md §17)
+/temporary/
+*.mp4
+*.webm
+*.mkv
+*.m4a
+*.opus
+*.wav
+
+# Mealie runtime data when deployed from this checkout (database, images, backups)
+/deployment/data/

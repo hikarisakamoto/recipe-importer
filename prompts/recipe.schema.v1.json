@@ -1,0 +1,146 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "title": {
+      "type": "string"
+    },
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "servings": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "prepTimeMinutes": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "cookTimeMinutes": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "ingredients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "section": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "optional": {
+            "type": "boolean"
+          },
+          "originalText": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "quantity",
+          "unit",
+          "notes",
+          "section",
+          "optional",
+          "originalText"
+        ]
+      }
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "instruction": {
+            "type": "string"
+          },
+          "timestampSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "imageTimestampSeconds": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "instruction",
+          "timestampSeconds",
+          "imageTimestampSeconds"
+        ]
+      }
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "coverImageTimestampSeconds": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "title",
+    "description",
+    "servings",
+    "prepTimeMinutes",
+    "cookTimeMinutes",
+    "ingredients",
+    "steps",
+    "tags",
+    "coverImageTimestampSeconds",
+    "warnings"
+  ]
+}

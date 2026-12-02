@@ -1,0 +1,30 @@
+[project]
+name = "recipe-importer"
+version = "0.1.0"
+description = "Turn YouTube cooking videos into recipes in a self-hosted Mealie instance, using local inference"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.29.0,<0.30",
+    "pydantic>=2.14.4,<3",
+]
+
+[project.scripts]
+recipe = "importer.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.10,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+# Flat layout: the package lives in importer/ at the repository root (docs/ARCHITECTURE.md §7).
+module-name = "importer"
+module-root = ""
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

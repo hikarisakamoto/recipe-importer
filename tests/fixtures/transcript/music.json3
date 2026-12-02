@@ -1,0 +1,9 @@
+{
+  "events": [
+    {"tStartMs": 0, "dDurationMs": 800, "segs": [{"utf8": " [Music] \n"}]},
+    {"tStartMs": 800, "aAppend": 1, "segs": [{"utf8": ""}]},
+    {"tStartMs": 1000, "dDurationMs": 800, "segs": [{"utf8": "[MUSIC] [Music]"}]},
+    {"tStartMs": 73820, "dDurationMs": 17510, "segs": [{"utf8": "[Applause]"}]},
+    {"tStartMs": 91330, "dDurationMs": 800, "segs": [{"utf8": "[Music]"}]}
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "id": "-TestVid_01",
+  "duration": 533,
+  "requested_formats": [
+    {"format_id": "135", "filesize": 28000000},
+    {"format_id": "140", "filesize_approx": 6000000}
+  ],
+  "subtitles": {
+    "en": [{"ext": "json3", "url": "https://www.youtube.com/api/timedtext?lang=en"}]
+  },
+  "automatic_captions": {
+    "en-orig": [{"ext": "json3", "url": "https://www.youtube.com/api/timedtext?lang=en"}],
+    "ja": [{"ext": "json3", "url": "https://www.youtube.com/api/timedtext?lang=en&tlang=ja"}]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "events": [
+    {"tStartMs": 0, "dDurationMs": 900, "id": 1},
+    {
+      "tStartMs": 1250,
+      "dDurationMs": 775,
+      "segs": [{"utf8": "  Chop\t"}, {"utf8": "the on"}, {"utf8": "ion.\n"}]
+    },
+    {"tStartMs": 2025, "aAppend": 1, "segs": [{"utf8": "\n"}]},
+    {"tStartMs": 2500, "dDurationMs": 500, "segs": [{"utf8": "加える"}]},
+    {"tStartMs": 3100, "dDurationMs": 650, "aAppend": 1, "segs": [{"utf8": " [Chef] add salt ♪ "}]}
+  ]
+}

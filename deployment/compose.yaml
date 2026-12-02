@@ -1,0 +1,70 @@
+# Mealie for the recipe-importer HomeLab deployment.
+#
+# Usage:
+#   cp deployment/.env.example deployment/.env   # then edit the values
+#   docker compose -f deployment/compose.yaml --env-file deployment/.env up -d
+#   (podman compose works the same way)
+#
+# First login uses Mealie's documented default admin account
+# (changeme@example.com / MyPassword). Change that password immediately, then
+# create a dedicated API token for the importer under User > API Tokens.
+
+name: recipe-mealie
+
+services:
+  mealie:
+    # Pinned release. Upgrade deliberately: read the release notes, back up
+    # the data volume, then bump the tag. For fully reproducible pulls, you can
+    # also pin the multi-arch index digest of v3.31.0:
+    #   ghcr.io/mealie-recipes/mealie:v3.31.0@sha256:97e21ac96e9a8d1ee15aaf558ba3f14998936b9d6f334e40ebb4c6c2127dc12f
+    image: ghcr.io/mealie-recipes/mealie:v3.31.0
+    container_name: recipe-mealie
+    restart: unless-stopped
+
+    ports:
+      # Bind to the HomeLab LAN address only. The default is loopback, so a
+      # missing .env never exposes Mealie on every interface. Docker-published
+      # ports bypass ufw rules, so this bind address is the real exposure control.
+      - "${MEALIE_BIND_ADDR:-127.0.0.1}:${MEALIE_PORT:-9925}:9000"
+
+    environment:
+      # Public URL that users and the importer use to reach Mealie. It is used
+      # in generated links and in the image URLs of the recipe JSON-LD.
+      BASE_URL: "${MEALIE_BASE_URL:?set MEALIE_BASE_URL in .env}"
+      ALLOW_SIGNUP: "false"
+      TZ: "${TZ:-UTC}"
+      # SQLite is the default engine. Data lives in /app/data/mealie.db.
+      DB_ENGINE: sqlite
+      # One worker is the upstream default and enough for a household.
+      UVICORN_WORKERS: "1"
+      # No reverse proxy: do not trust X-Forwarded-* headers (default "*" trusts any sender).
+      HOST_IP: ""
+      # Host user/group that owns ./data (the image falls back to 911 and chowns recursively).
+      PUID: "${MEALIE_PUID:-1000}"
+      PGID: "${MEALIE_PGID:-1000}"
+
+    volumes:
+      # Database, recipe images/assets, backups and temp files. A bind mount keeps
+      # backups simple: stop the container and copy ./data (Mealie's recommended SQLite method).
+      - ./data:/app/data
+
+    # The image ships /app/healthcheck.sh (curl to /api/app/about). It is
+    # declared here explicitly because the image is published as an OCI
+    # manifest, and Podman does not pick up the Dockerfile HEALTHCHECK.
+    healthcheck:
+      test: ["CMD", "/app/healthcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s   # database migrations after an upgrade can take a while
+
+    # Memory notes (v3.31.0, measured on a test instance):
+    #   ~240-280 MB idle after start, ~440 MB after recipe CRUD, image uploads
+    #   and a URL scrape (podman stats; cgroup peak including page cache was
+    #   ~570 MB). The image is ~1.08 GB on disk. Upstream recommends an explicit limit,
+    #   because Python can otherwise hold on to more memory than it needs on
+    #   hosts with lots of RAM.
+    deploy:
+      resources:
+        limits:
+          memory: "${MEALIE_MEM_LIMIT:-1000M}"
