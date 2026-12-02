@@ -69,25 +69,27 @@ manual subtitles. The commands below use Arch-based Linux with an AMD GPU and Vu
 1. System packages (asks for your password):
 
    ```bash
-   sudo pacman -S --needed yt-dlp nodejs ffmpeg whisper-cpp ggml-vulkan vulkan-radeon ollama ollama-vulkan uv
+   sudo pacman -S --needed yt-dlp nodejs ffmpeg whisper-cpp ggml-vulkan vulkan-radeon uv
    ```
 
    yt-dlp needs Node.js for YouTube; `whisper-cpp` with `ggml-vulkan` provides `whisper-cli` on the GPU;
-   `vulkan-radeon` is the AMD Vulkan driver; Ollama 0.40.7 and 0.40.18 were tested
-   ([ADR 0004](docs/decisions/0004-model-and-inference-settings.md)). Leave out any package whose tool you already
+   `vulkan-radeon` is the AMD Vulkan driver. Leave out any package whose tool you already
    have from elsewhere (for example uv through mise), so that only one copy is installed.
    Rotating EXIF-oriented WebP thumbnails requires FFmpeg 9 or newer; FFmpeg 8.0 and 6.1 leave them unrotated
    (YouTube thumbnails normally have no EXIF orientation).
 
-2. Ollama, on loopback only. Either run `ollama serve` as your user in a terminal of its own (models in
-   `~/.ollama/models`), or enable the packaged system service with `sudo systemctl enable --now ollama` (models in
-   `/var/lib/ollama`); `recipe` does not start Ollama. Then pull the model:
+2. Ollama, on loopback only. If your machine uses the `local-ai` stack, start just its Ollama engine:
 
    ```bash
-   ollama pull gemma4:12b    # about 8 GB
+   local-ai engine
+   local-ai status
    ```
 
-   Ollama listens on `127.0.0.1:11434` by default. Leave `OLLAMA_HOST` unset so that it stays there.
+   The stack already provides `gemma4:12b`. When finished, use `local-ai stop` if you started the engine and no
+   other part of the stack is in use. Ollama 0.40.18 was verified with this setup ([findings](docs/FINDINGS.md)).
+   Otherwise, use any Ollama server at `RECIPE_OLLAMA_URL` (default `http://127.0.0.1:11434`) with the configured
+   model available (`ollama pull gemma4:12b` for the default model, about 8 GB). The importer connects to an
+   existing server.
 
 3. Copy the `.whl` asset URL from the [GitHub release](https://github.com/hikarisakamoto/recipe-importer/releases).
    Set `WHEEL_URL` to that full URL, then install:
@@ -218,7 +220,8 @@ Mealie serves recipe images without a login (`/api/media/*`): run it on a truste
   Give the HomeLab a DHCP reservation on the router: after an address change Docker can no longer bind the port and
   Mealie does not start.
 - **Router.** No port forwarding to the HomeLab or the main computer.
-- **Main computer.** Ollama listens on `127.0.0.1:11434` only: leave `OLLAMA_HOST` unset, also in any systemd
+- **Main computer.** Ollama listens on `127.0.0.1:11434` only: leave `OLLAMA_HOST` unset or explicitly set to loopback,
+  also in any systemd
   override for the service. The importer needs no inbound firewall rule.
 
 Check (the Local Address column of `ss` must show exactly the address given):

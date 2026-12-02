@@ -2023,3 +2023,46 @@ acceptance of an exact transcript marker. Unlinked steps are reported separately
 The clear action mismatches and the V1/PT1 link findings are tracked in `recipe-d81.7`. The
 remaining exclusion warnings show unrelated promotion, opening, end-card or black frames. Local
 verification: `uv run pytest` passed **1,253 tests**.
+
+## Managed Ollama verification (2026-12-02, recipe-i8j.58)
+
+The `local-ai` user service now runs checksum-verified upstream Ollama **0.40.18** from
+`~/.local/share/local-ai/runtime/0.40.18`, using the existing raw `gemma4:12b` from `~/.ollama/models`.
+The separately installed Arch Ollama 0.40.18 packages provided the historical baseline; the packaged
+system service was inactive and disabled. Its binary and Vulkan library differ from the upstream build.
+
+The managed service uses Vulkan, flash attention, an f16 KV cache, one loaded model and one parallel request,
+and `OLLAMA_NO_CLOUD=1` (compatible with the local model). The default 16,384-token context is overridden by
+the importer's 32,768 on every request. ADRs 0004, 0006 and 0007 still apply: temperature 0, seed 42, a
+28,672-token input budget and a one-token preflight for requests above the estimate. No request in this panel
+needed the probe, so this run does not reverify its full-count or overlength behavior. The 3 GiB GPU reserve
+is a scheduling margin, not a cap; desktop load can still force CPU offload. The unit's 24 GiB soft and
+28 GiB hard RAM limits and no swap also constrain CPU fallback.
+
+Replayed identical saved transcript, caption, metadata and frame-observation snapshots from the seven-video
+panel, with matching prompt hashes and schemas, using real synthesis and caption checks and `validate_draft`.
+No download, retranscription, new frame observations or Mealie writes were part of the controlled comparison.
+The earlier managed 0.40.15-rc1 pin omitted ingredients or actions (e.g. PT2 white pepper and PT1 adding sugar).
+With the same managed settings and the stable pin, every nested value in all 13 validated fields matched the
+archived Arch 0.40.18 output under the historical validator. The current validator changed only PT2 warnings
+(the warning and quantity fixes above). All seven validated; no ingredients or steps were lost.
+
+| Source | Ingredient rows | Steps | Synthesis + validation (s) | Peak total VRAM (GiB) |
+|---|---:|---:|---:|---:|
+| V1 | 20 | 20 | 26.53 | 12.221 |
+| V2 | 15 | 10 | 21.02 | 12.151 |
+| V3 | 10 | 5 | 12.05 | 12.127 |
+| PT1 | 10 | 14 | 18.45 | 12.095 |
+| PT2 | 16 | 15 | 22.21 | 12.267 |
+| PT3 | 8 | 8 | 13.24 | 12.178 |
+| PT4 | 12 | 15 | 14.81 | 12.061 |
+
+VRAM is the total amdgpu allocation sampled every 250 ms, including desktop use; no isolated baseline
+timings or peaks were available for the archived synthesis. Logs show all 49 main and 5 draft layers on
+the 16 GiB GPU at the requested context. `recipe doctor` was all OK with the lock free, and warned only
+about the deliberately held GPU lock inside the run. The temporary engine was stopped afterward.
+
+A separate vision smoke test sent six retained V3/PT2 JPEGs to the managed stable runtime with the importer's
+normal frame prompt and options. All six returned schema-valid observations with the right timestamps.
+Gemma read the Japanese 15 cm long-onion label and identified the finished dish with black olives; the PT2
+observations also misidentified some herbs. This tests raw Gemma through Ollama, independently of the WebUI.

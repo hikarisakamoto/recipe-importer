@@ -178,6 +178,12 @@ The user's time is the scarcest resource. Never sit idle behind a blocker that h
   "not running right now" checks: the first wastes time, the second passes in the gaps between runs.
 - While blocked, keep doing unblocked work, and tell the user what you are waiting for and how you will know.
 
+## Local Ollama
+
+When `local-ai` is available, check `local-ai status` before starting Ollama with `local-ai engine`. Never run a
+parallel `ollama serve`. Stop only what you started: use `local-ai stop` only if you started the engine and no other
+local-ai unit was active beforehand or is in use; otherwise leave pre-existing services alone.
+
 ## Shell notes
 
 Use non-interactive flags (`cp -f`, `mv -f`, `ssh -o BatchMode=yes`, `apt-get -y`); shell aliases may add `-i`.
