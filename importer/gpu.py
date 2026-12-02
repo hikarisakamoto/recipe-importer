@@ -12,15 +12,18 @@ docs/FINDINGS.md §6). That total includes the desktop and any other GPU user.
 from __future__ import annotations
 
 import fcntl
+import logging
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from time import monotonic
 
 LOCK_NAME = "recipe-gpu.lock"
 DRM_DIR = Path("/sys/class/drm")
 _CARD = re.compile(r"card[0-9]+")  # not connectors such as card1-DP-1
+_LOG = logging.getLogger(__name__)
 
 
 class GpuLockError(Exception):
@@ -28,11 +31,12 @@ class GpuLockError(Exception):
 
 
 @contextmanager
-def gpu_lock() -> Iterator[int]:
+def gpu_lock(*, progress: Callable[[str], None] | None = None) -> Iterator[int]:
     """Block until the shared GPU lock is free, hold it for the block and yield its file descriptor.
 
     Pass the descriptor to child processes (``pass_fds``) so that a child that outlives its caller still holds the
-    lock. Errors raised inside the block are not wrapped.
+    lock. When the lock is busy, report the wait before blocking.
+    Errors raised inside the block are not wrapped.
     """
     try:
         lock = lock_path().open("a")
@@ -40,7 +44,14 @@ def gpu_lock() -> Iterator[int]:
         raise GpuLockError("Cannot open the shared GPU lock in XDG_RUNTIME_DIR; check its permissions.") from None
     with lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if progress is not None:
+                    progress("waiting for the GPU (another import or GPU job holds it)")
+                started = monotonic()
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                _LOG.info("GPU lock waited waited_s=%.1f", monotonic() - started)
         except OSError:
             raise GpuLockError("Cannot acquire the shared GPU lock.") from None
         yield lock.fileno()

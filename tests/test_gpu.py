@@ -1,9 +1,9 @@
 import fcntl
 import os
-import threading
 
 import pytest
 
+from importer import gpu
 from importer.gpu import GpuLockError, gpu_lock, vram_used
 
 
@@ -14,28 +14,35 @@ def lock_path(tmp_path, monkeypatch):
 
 
 def test_lock_is_exclusive_while_held_and_released_afterwards(lock_path):
-    with gpu_lock() as fd:
+    updates = []
+    with gpu_lock(progress=updates.append) as fd:
         os.fstat(fd)  # a usable descriptor, e.g. for pass_fds
         with lock_path.open("a") as competing, pytest.raises(BlockingIOError):
             fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
     with lock_path.open("a") as next_lock:
         fcntl.flock(next_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert updates == []
 
 
-def test_waits_until_the_holder_releases_the_lock(lock_path):
-    acquired = threading.Event()
-
-    def worker():
-        with gpu_lock():
-            acquired.set()
+def test_waits_until_the_holder_releases_the_lock(lock_path, caplog, monkeypatch):
+    caplog.set_level("INFO", logger="importer.gpu")
+    times = iter((1.0, 3.5))
+    monkeypatch.setattr(gpu, "monotonic", lambda: next(times))
+    updates = []
 
     with lock_path.open("a") as holder:
         fcntl.flock(holder, fcntl.LOCK_EX)
-        thread = threading.Thread(target=worker)
-        thread.start()
-        assert not acquired.wait(0.2)
-    assert acquired.wait(5)
-    thread.join(5)
+
+        def release(note):
+            updates.append(note)
+            fcntl.flock(holder, fcntl.LOCK_UN)
+
+        with gpu_lock(progress=release):
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    assert updates == ["waiting for the GPU (another import or GPU job holds it)"]
+    assert caplog.messages == ["GPU lock waited waited_s=2.5"]
 
 
 def test_errors_inside_the_block_are_not_wrapped_and_release_the_lock(lock_path):

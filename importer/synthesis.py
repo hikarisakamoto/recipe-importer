@@ -166,6 +166,7 @@ def synthesize(
     model: str,
     captions: Transcript | None = None,
     transport: httpx.BaseTransport | None = None,
+    progress: Callable[[str], None] | None = None,
 ) -> SynthesisResult:
     """Turn the evidence of one video into a schema-valid ``RecipeDraft`` and unload the model.
 
@@ -174,6 +175,7 @@ def synthesize(
     ``captions`` are the matching original automatic captions (ADR 0005), used only by the stage-3 check. They are
     optional evidence: lines that do not fit its input budget are cut from the end, and a failed check request or an
     unusable check reply only loses the check. ``transport`` replaces the network in tests.
+    ``progress`` reports GPU contention, frame batches and writing updates.
     """
     frame_seconds = tuple(frame.timestamp_seconds for frame in frames)
     if len(set(frame_seconds)) != len(frame_seconds):
@@ -214,21 +216,28 @@ def synthesize(
     with httpx.Client(base_url=ollama_url, timeout=_TIMEOUT, transport=transport) as client:
         ollama = _Ollama(client, model)
         try:
-            with gpu.gpu_lock():
+            with gpu.gpu_lock(progress=progress):
                 try:
                     # Check before paying for frame analysis, then check the actual request with observations.
                     # With no frames the final check alone suffices.
                     if frames:
+                        if progress is not None:
+                            progress("drafting the recipe")
                         recipe_messages(ollama, [])
-                    observations = [
-                        observation
-                        for start in range(0, len(frames), FRAME_BATCH_SIZE)
-                        for observation in _observe(ollama, frame_prompt, frames[start : start + FRAME_BATCH_SIZE])
-                    ]
+                    observations = []
+                    batches = math.ceil(len(frames) / FRAME_BATCH_SIZE)
+                    for batch, start in enumerate(range(0, len(frames), FRAME_BATCH_SIZE), start=1):
+                        if progress is not None:
+                            progress(f"analysing the frames, batch {batch} of {batches}")
+                        observations.extend(_observe(ollama, frame_prompt, frames[start : start + FRAME_BATCH_SIZE]))
+                    if progress is not None:
+                        progress("drafting the recipe")
                     messages = recipe_messages(ollama, observations)
                     draft = ollama.chat(messages, RecipeDraft, "recipe")
                     caption_warnings = ()
                     if caption_lines and draft.ingredients:
+                        if progress is not None:
+                            progress("checking quantities against YouTube's automatic captions")
                         caption_warnings = _caption_warnings(
                             ollama, check_prompt, draft, transcript, transcript_lines, captions, caption_lines,
                         )

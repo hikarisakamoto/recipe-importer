@@ -2,6 +2,12 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Show import progress on stderr, including live stage timers in terminals, frame batches and GPU lock waits.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added

@@ -199,7 +199,16 @@ def test_transcribe_audio(wav, tmp_path, monkeypatch, hint, first, middle, selec
 
     mock_run = Mock(side_effect=run)
     monkeypatch.setattr(subprocess, "run", mock_run)
-    result = transcript.transcribe_audio(wav, model_dir, language=hint, keep_audio=keep_audio)
+    notes = []
+
+    def report(note):
+        with lock_path.open("a") as competing:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        notes.append(note)
+
+    result = transcript.transcribe_audio(wav, model_dir, language=hint, keep_audio=keep_audio, progress=report)
+    assert notes == ["transcribing the audio with Whisper"]
     expected_segments = (
         TranscriptSegment(1.25, 2.025, "[Chef] Stir well."),
     ) if fixture == "whisper-speech.json" else ()
@@ -358,14 +367,22 @@ def test_verified_model_download_replaces_bad_cache_and_reuses_good_cache(
     whisper_path = model_dir / transcript._WHISPER_MODEL.name
     vad_path = model_dir / transcript._VAD_MODEL.name
     whisper_path.write_bytes(b"x" * len(fake_whisper_models))
-    urlopen = Mock(side_effect=lambda *args, **kwargs: io.BytesIO(fake_whisper_models))
+    note = "downloading the Whisper models (about 0.9 GB, first time only)"
+    notes = []
+
+    def open_model(*args, **kwargs):
+        assert notes == [note] * urlopen.call_count
+        return io.BytesIO(fake_whisper_models)
+
+    urlopen = Mock(side_effect=open_model)
     monkeypatch.setattr(transcript, "urlopen", urlopen)
 
-    transcript.download_whisper_models(model_dir)
+    transcript.download_whisper_models(model_dir, progress=notes.append)
     assert whisper_path.read_bytes() == fake_whisper_models
     assert vad_path.read_bytes() == fake_whisper_models
     assert set(model_dir.iterdir()) == {whisper_path, vad_path}
-    transcript.download_whisper_models(model_dir)
+    transcript.download_whisper_models(model_dir, progress=notes.append)
+    assert notes == [note, note]
     assert urlopen.call_count == 2
 
 

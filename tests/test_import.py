@@ -1,15 +1,18 @@
 import copy
 import errno
+import io
 import json
 import logging
 import os
 import re
 import signal
+import sys
+import threading
 from dataclasses import replace
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
-from unittest.mock import Mock, call
+from unittest.mock import ANY, Mock, call
 
 import httpx
 import pytest
@@ -53,6 +56,7 @@ SUBTITLE_FAILURES = {  # why listed manual subtitles cannot be used: the error r
     ),
 }
 REPORT = "Resources: measured."  # FakeUsage's report; the real one is tested below
+REAL_PROGRESS = cli._Progress
 
 
 class FakeUsage:
@@ -66,6 +70,26 @@ class FakeUsage:
 
     def report(self):
         return REPORT
+
+
+class FakeProgress:
+    def __init__(self):
+        self.updates = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def stage(self, number, text, note=None):
+        self.updates.append((number, text, note))
+
+    def note(self, text):
+        self.updates.append(text)
+
+    def message(self, text):
+        print(text, file=sys.stderr)
 
 
 @pytest.fixture(autouse=True)
@@ -143,6 +167,7 @@ def pipeline(monkeypatch, config):
     stub(mealie, "find_existing", result=[])
     stub(mealie, "publish", effect=publish)
     monkeypatch.setattr(cli, "_Usage", FakeUsage)
+    monkeypatch.setattr(cli, "_Progress", FakeProgress)
     return stages
 
 
@@ -191,9 +216,9 @@ def test_import_runs_in_order_and_cleans_up(pipeline, config, capsys, caption_so
             assert captions == transcript.Transcript(
                 pipeline.parse_json3.return_value, "asr-captions", "en", "en-orig",
             )
-        assert pipeline.download_whisper_models.call_args == call(config.whisper_model_dir)
+        assert pipeline.download_whisper_models.call_args == call(config.whisper_model_dir, progress=ANY)
         assert pipeline.transcribe_audio.call_args == call(
-            work_path / "audio.wav", config.whisper_model_dir, language="en", keep_audio=False,
+            work_path / "audio.wav", config.whisper_model_dir, language="en", keep_audio=False, progress=ANY,
         )
         assert pipeline.synthesize.call_args.kwargs["transcript"] == pipeline.transcribe_audio.return_value
         assert validated.provenance.transcript == "whisper"
@@ -1214,6 +1239,215 @@ def test_batch_without_failures_exits_zero(batch, config, capsys):
 def test_single_url_prints_only_the_recipe_link(batch, capsys):
     assert cli.main(["import", BATCH[0]]) == 0
     assert capsys.readouterr() == (f"{recipe_link(BATCH_IDS[0])}\n", f"{REPORT}\n")
+
+
+class Tty(io.StringIO):
+    def isatty(self):
+        return True
+
+
+@pytest.mark.parametrize(("stream_type", "term"), [(io.StringIO, "xterm"), (Tty, "dumb")])
+def test_plain_progress_lines(monkeypatch, stream_type, term):
+    stream = stream_type()
+    monkeypatch.setattr(sys, "stderr", stream)
+    monkeypatch.setenv("TERM", term)
+    monkeypatch.setattr(cli, "monotonic", lambda: 60)
+    with REAL_PROGRESS() as progress:
+        progress.stage(None, "Checking")
+        progress.stage(1, "Reading")
+        progress.note("waiting")
+        progress.note("waiting")
+        progress.message("Warning.")
+        assert progress._thread is None
+    progress.note("after close")
+    assert stream.getvalue() == "Checking\n[1/5] Reading\n[1/5] Reading: waiting\nWarning.\n"
+
+
+def test_live_progress_redraws_with_stage_time_and_ends_the_line(monkeypatch):
+    stream = Tty()
+    now = 100
+    columns = 40
+    monkeypatch.setattr(sys, "stderr", stream)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(cli, "monotonic", lambda: now)
+    monkeypatch.setattr(cli.shutil, "get_terminal_size", lambda: os.terminal_size((columns, 24)))
+    with REAL_PROGRESS() as progress:
+        progress.stage(None, "Checking")
+        now += 63
+        progress.note("waiting")
+        assert "\rChecking  0:00\x1b[K" in stream.getvalue()
+        assert stream.getvalue().endswith("\rChecking: waiting  1:03\x1b[K")
+        assert "\n" not in stream.getvalue()
+        progress.stage(1, "Reading")
+        assert "\rChecking: waiting  1:03\x1b[K\n\r[1/5] Reading  0:00\x1b[K" in stream.getvalue()
+        columns = 10
+        progress.note("long note")
+        assert stream.getvalue().endswith("\r[1/5] Rea\x1b[K")
+        progress.message("Warning.")
+        assert stream.getvalue().endswith("\r[1/5] Rea\x1b[K\nWarning.\n")
+    before = stream.getvalue()
+    progress.close()
+    progress.stage(2, "after close")
+    progress.note("after close")
+    progress.message("after close")
+    assert not progress._thread.is_alive()
+    assert stream.getvalue() == before
+
+
+def test_live_progress_refreshes_without_a_note_change(monkeypatch):
+    refreshed = threading.Event()
+    now = 100
+
+    class RefreshableTty(Tty):
+        def write(self, text):
+            written = super().write(text)
+            if text == "\r[2/5] Downloading  0:05\x1b[K":
+                refreshed.set()
+            return written
+
+    monkeypatch.setattr(sys, "stderr", RefreshableTty())
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(cli, "monotonic", lambda: now)
+    monkeypatch.setattr(cli.shutil, "get_terminal_size", lambda: os.terminal_size((80, 24)))
+    with REAL_PROGRESS() as progress:
+        progress.stage(2, "Downloading")
+        now += 5
+        assert refreshed.wait(5)
+
+
+CHECK = "Checking Mealie for a recipe from this video"
+RETRIEVE = [CHECK, "[1/5] Reading the video details from YouTube", "[2/5] Downloading the video (about 25 MiB)"]
+TRANSCRIPT = "[3/5] Getting the transcript"
+WHISPER = [
+    TRANSCRIPT,
+    f"{TRANSCRIPT}: reading YouTube's automatic captions",
+    f"{TRANSCRIPT}: preparing the audio for Whisper",
+    f"{TRANSCRIPT}: transcribing the audio with Whisper",
+]
+DRAFTING = "[4/5] Writing the recipe with Ollama: drafting the recipe"
+ANALYSIS = [
+    "[4/5] Writing the recipe with Ollama: extracting the frames",
+    DRAFTING,
+    "[4/5] Writing the recipe with Ollama: analysing the frames, batch 1 of 1",
+]
+PUBLISH = [
+    "[5/5] Publishing to Mealie: preparing the cover and step pictures",
+    "[5/5] Publishing to Mealie: uploading the recipe and the cover",
+]
+
+
+@pytest.fixture
+def with_progress(pipeline, monkeypatch):
+    monkeypatch.setattr(cli, "_Progress", REAL_PROGRESS)
+
+    def transcribe(*args, progress, **kwargs):
+        progress("transcribing the audio with Whisper")
+        return pipeline.transcribe_audio.return_value
+
+    def analyse(*args, progress, **kwargs):
+        progress("drafting the recipe")
+        progress("analysing the frames, batch 1 of 1")
+        progress("drafting the recipe")
+        return pipeline.synthesize.return_value
+
+    pipeline.transcribe_audio.side_effect = transcribe
+    pipeline.synthesize.side_effect = analyse
+    return pipeline
+
+
+@pytest.mark.parametrize("mode", ["whisper", "manual", "force", "duplicate", "failure"])
+def test_plain_import_progress(with_progress, capsys, state_home, mode):
+    stages = with_progress
+    stages.fetch_metadata.return_value["title"] = "\x1b[31m private title"
+    expected = [*RETRIEVE, *WHISPER, *ANALYSIS, DRAFTING, *PUBLISH]
+    flags = []
+    stdout = f"{RECIPE_URL}\n"
+    if mode == "manual":
+        stages.select_caption_track.return_value = transcript.CaptionTrack("en", "manual-subtitles", "en")
+        expected = [*RETRIEVE, TRANSCRIPT, f"{TRANSCRIPT}: reading the manual subtitles", *ANALYSIS, DRAFTING, *PUBLISH]
+    elif mode == "force":
+        flags = ["--force"]
+        expected = expected[1:]
+    elif mode == "duplicate":
+        stages.find_existing.return_value = [RECIPE_URL]
+        expected = [CHECK, f"recipe import: already in Mealie: {RECIPE_URL} (--force imports it again)."]
+    elif mode == "failure":
+        def fail(*args, progress, **kwargs):
+            progress("drafting the recipe")
+            progress("analysing the frames, batch 1 of 1")
+            raise synthesis.SynthesisError("Cannot connect to Ollama.")
+
+        stages.synthesize.side_effect = fail
+        expected = [*RETRIEVE, *WHISPER, *ANALYSIS, "recipe import: Cannot connect to Ollama."]
+        stdout = ""
+    assert cli.main(["import", INPUT_URL, *flags]) == (1 if mode == "failure" else 0)
+    assert capsys.readouterr() == (stdout, "\n".join([*expected, REPORT, ""]))
+    log = (state_home / "recipe" / "importer.log").read_text()
+    assert all(line not in log for line in expected if line == CHECK or line.startswith("["))
+    if mode == "force":
+        stages.find_existing.assert_not_called()
+
+
+@pytest.mark.parametrize(("cover", "steps", "uploads"), [
+    (False, 0, "the recipe"),
+    (False, 1, "the recipe and 1 step picture"),
+    (True, 2, "the recipe, the cover and 2 step pictures"),
+])
+def test_publication_progress_counts_pictures(with_progress, capsys, cover, steps, uploads):
+    stages = with_progress
+    stages.select_step_frames.side_effect = lambda frames, *args, **kwargs: [
+        (number, frames[0]) for number in range(1, steps + 1)
+    ]
+    if not cover:
+        stages.write_cover.side_effect = None
+    assert cli.main(["import", INPUT_URL]) == 0
+    assert capsys.readouterr().err.splitlines()[-2] == f"[5/5] Publishing to Mealie: uploading {uploads}"
+
+
+def test_plain_batch_has_existing_headers_and_unchanged_summary(with_progress, capsys):
+    stages = with_progress
+    stages.synthesize.side_effect = in_turn(
+        stages.synthesize.side_effect, synthesis.SynthesisError("Cannot connect to Ollama."),
+    )
+    assert cli.main(["import", *BATCH[:2]]) == 1
+    out, err = capsys.readouterr()
+    assert out.splitlines() == [
+        f"1/2 imported: {BATCH[0]} -> {RECIPE_URL}",
+        f"2/2 failed: {BATCH[1]} (Cannot connect to Ollama.)",
+        "1 imported, 1 failed.",
+    ]
+    assert err.splitlines() == [
+        f"Importing 1/2: {BATCH[0]}",
+        *RETRIEVE, *WHISPER, *ANALYSIS, DRAFTING, *PUBLISH, REPORT,
+        f"Imported 1/2: {RECIPE_URL}",
+        f"Importing 2/2: {BATCH[1]}",
+        *RETRIEVE, *WHISPER, ANALYSIS[0], "recipe import: Cannot connect to Ollama.", REPORT,
+    ]
+
+
+@pytest.mark.parametrize(("status", "error"), [
+    (0, None), (130, "interrupted."), (128 + signal.SIGTERM, "Interrupted by SIGTERM."),
+])
+def test_live_import_closes_progress_before_diagnostics(with_progress, monkeypatch, capsys, status, error):
+    stream = Tty()
+    monkeypatch.setattr(sys, "stderr", stream)
+    monkeypatch.setenv("TERM", "xterm")
+    monkeypatch.setattr(cli.shutil, "get_terminal_size", lambda: os.terminal_size((120, 24)))
+    if status == 130:
+        with_progress.synthesize.side_effect = KeyboardInterrupt
+    elif status:
+        with_progress.synthesize.side_effect = lambda *args, **kwargs: signal.raise_signal(signal.SIGTERM)
+    assert cli.main(["import", INPUT_URL]) == status
+    assert capsys.readouterr().out == ("" if status else f"{RECIPE_URL}\n")
+    if status:
+        assert re.search(
+            rf"extracting the frames  0:\d\d\x1b\[K\nrecipe import: {re.escape(error)}\n", stream.getvalue(),
+        )
+        assert "[5/5]" not in stream.getvalue()
+    else:
+        assert re.search(r"uploading the recipe and the cover  0:\d\d\x1b\[K\nResources:", stream.getvalue())
+    assert stream.getvalue().endswith(f"{REPORT}\n")
+    assert not any(thread.name == "recipe-progress" for thread in threading.enumerate())
 
 
 def test_sigterm_stops_the_batch_and_lists_what_was_not_started(batch, config, capsys):

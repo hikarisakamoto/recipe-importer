@@ -326,6 +326,86 @@ def _kib(size: float) -> str:
     return f"{size / 2**10:.1f} KiB"
 
 
+class _Progress:
+    """Write progress to stderr; redraw only the current stage on an interactive terminal."""
+
+    def __init__(self) -> None:
+        self._stream = sys.stderr
+        self._live = self._stream.isatty() and os.environ.get("TERM") != "dumb"
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._line_open = False
+        self._stage = ""
+        self._note: str | None = None
+        self._started = 0.0
+
+    def __enter__(self) -> _Progress:
+        if self._live:
+            self._thread = threading.Thread(target=self._refresh, name="recipe-progress", daemon=True)
+            self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def stage(self, number: int | None, text: str, note: str | None = None) -> None:
+        with self._lock:
+            if self._stop.is_set():
+                return
+            self._end_line()
+            self._stage = text if number is None else f"[{number}/5] {text}"
+            self._note = note
+            self._started = monotonic()
+            self._draw()
+
+    def note(self, text: str) -> None:
+        with self._lock:
+            if self._stop.is_set() or text == self._note:
+                return
+            self._note = text
+            self._draw()
+
+    def message(self, text: str) -> None:
+        with self._lock:
+            if not self._stop.is_set():
+                self._end_line()
+                print(text, file=self._stream, flush=True)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._stop.is_set():
+                return
+            self._stop.set()
+            self._end_line()
+        if self._thread is not None:
+            self._thread.join(timeout=1)
+
+    def _end_line(self) -> None:
+        if self._line_open:
+            # Use the final elapsed time even if a stage ends between refreshes.
+            self._draw()
+            print(file=self._stream, flush=True)
+            self._line_open = False
+
+    def _draw(self) -> None:
+        line = f"{self._stage}: {self._note}" if self._note else self._stage
+        if self._live:
+            minutes, seconds = divmod(int(monotonic() - self._started), 60)
+            line += f"  {minutes}:{seconds:02d}"
+            width = max(0, shutil.get_terminal_size().columns - 1)
+            print(f"\r{line[:width]}\x1b[K", end="", file=self._stream, flush=True)
+            self._line_open = True
+        else:
+            print(line, file=self._stream, flush=True)
+
+    def _refresh(self) -> None:
+        while not self._stop.wait(1):
+            with self._lock:
+                if self._line_open and not self._stop.is_set():
+                    self._draw()
+
+
 def _import(input_url: str, *, keep_artifacts: bool, force: bool = False) -> _ImportResult:
     """Import one URL, reporting failures, warnings, kept artifacts and resource use on stderr.
 
@@ -338,23 +418,29 @@ def _import(input_url: str, *, keep_artifacts: bool, force: bool = False) -> _Im
     recipe_url = None
     previous_handler = signal.signal(signal.SIGTERM, _terminate)
     try:
-        url = sources.canonicalise_url(input_url)
-        video_id = url.rsplit("=", 1)[1]
-        _LOG.info("Import started video_id=%s", video_id)
-        config = load_config()
-        config.require("mealie_url", "mealie_token")
-        if not force and (existing := _existing_recipes(url, config)):
-            _LOG.info("Import skipped existing=%d", len(existing))
-            more = f" and {len(existing) - 1} more" if len(existing) > 1 else ""
-            print(f"recipe import: already in Mealie: {existing[0]}{more} (--force imports it again).",
-                  file=sys.stderr)
-            return _ImportResult(0, existing[0], skipped=True)
-        with work_dir(config.work_root, video_id, keep_artifacts=keep_artifacts) as work:
-            usage.watch(work.path)
-            try:
-                recipe_url = _publish_import(url, video_id, config, work, keep_artifacts=keep_artifacts)
-            finally:
-                usage.sample()  # before cleanup removes the files
+        with _Progress() as progress:
+            url = sources.canonicalise_url(input_url)
+            video_id = url.rsplit("=", 1)[1]
+            _LOG.info("Import started video_id=%s", video_id)
+            config = load_config()
+            config.require("mealie_url", "mealie_token")
+            if not force:
+                progress.stage(None, "Checking Mealie for a recipe from this video")
+                if existing := _existing_recipes(url, config):
+                    _LOG.info("Import skipped existing=%d", len(existing))
+                    more = f" and {len(existing) - 1} more" if len(existing) > 1 else ""
+                    progress.message(
+                        f"recipe import: already in Mealie: {existing[0]}{more} (--force imports it again)."
+                    )
+                    return _ImportResult(0, existing[0], skipped=True)
+            with work_dir(config.work_root, video_id, keep_artifacts=keep_artifacts) as work:
+                usage.watch(work.path)
+                try:
+                    recipe_url = _publish_import(
+                        url, video_id, config, work, keep_artifacts=keep_artifacts, progress=progress,
+                    )
+                finally:
+                    usage.sample()  # before cleanup removes the files
     except (
         ConfigError, sources.SourceError, transcript.TranscriptError, media.MediaError, synthesis.SynthesisError,
         recipe.RecipeValidationError, ValidationError, mealie.MealieError, WorkDirError, _Terminated,
@@ -783,24 +869,31 @@ def _display(text: str, config: Config | None) -> str:
     return " ".join(text.splitlines())
 
 
-def _publish_import(url: str, video_id: str, config: Config, work: WorkDir, *, keep_artifacts: bool) -> str:
+def _publish_import(
+    url: str, video_id: str, config: Config, work: WorkDir, *, keep_artifacts: bool, progress: _Progress,
+) -> str:
     limits = sources.Limits(
         max_duration_seconds=config.max_video_minutes * 60, max_download_bytes=config.max_download_mb * 2**20,
     )
+    progress.stage(1, "Reading the video details from YouTube")
     metadata = sources.fetch_metadata(url, work.path, limits=limits)
-    _check_temp_disk(metadata, config, work.path)
+    estimate = _check_temp_disk(metadata, config, work.path)
+    progress.stage(2, f"Downloading the video (about {estimate / 2**20:.0f} MiB)")
     video = sources.download_video(url, work.path, limits=limits)
-    primary, captions, notices = _transcripts(url, metadata, video, config, work.path, keep_artifacts=keep_artifacts)
+    primary, captions, notices = _transcripts(
+        url, metadata, video, config, work.path, keep_artifacts=keep_artifacts, progress=progress,
+    )
     for notice in notices:
-        print(f"recipe import: warning: {_display(notice, config)}", file=sys.stderr)
+        progress.message(f"recipe import: warning: {_display(notice, config)}")
 
+    progress.stage(4, "Writing the recipe with Ollama", "extracting the frames")
     frames = media.extract_frames(
         video, work.path / "frames", longest_edge=media.READ_EDGE, allow_upscale=True, max_frames=config.max_frames,
     )
     result = synthesis.synthesize(
         transcript=primary, captions=captions, title=_metadata_text(metadata, "title"),
         description=_metadata_text(metadata, "description"), frames=frames, ollama_url=config.ollama_url,
-        model=config.ollama_model,
+        model=config.ollama_model, progress=progress.note,
     )
     draft = result.draft
     if warnings := [warning for warning in (primary.language_warning, *notices, *result.caption_warnings) if warning]:
@@ -819,6 +912,7 @@ def _publish_import(url: str, video_id: str, config: Config, work: WorkDir, *, k
         sent_evidence=result.sent_evidence,
     )
     _write_recipe(work.recipe_file, validated)
+    progress.stage(5, "Publishing to Mealie", "preparing the cover and step pictures")
     # validate_draft keeps only a sent recipe frame as the cover, so the thumbnail is needed only without one.
     cover_timestamp = validated.cover_image_timestamp_seconds
     cover = media.write_cover(
@@ -831,6 +925,14 @@ def _publish_import(url: str, video_id: str, config: Config, work: WorkDir, *, k
         limit=config.max_step_images,
     )
     step_images = media.write_step_images(work.path, video=video, chosen=chosen)  # kept for a retry, like the cover
+    items = ["the recipe"]
+    if cover is not None:
+        items.append("the cover")
+    if step_images:
+        count = len(step_images)
+        items.append(f"{count} step picture{'s' if count != 1 else ''}")
+    detail = ", ".join(items[:-1]) + " and " + items[-1] if len(items) > 1 else items[0]
+    progress.note(f"uploading {detail}")
     return mealie.publish(validated, cover=cover, step_images=step_images, config=config)
 
 
@@ -841,14 +943,14 @@ _WAV_BYTES_PER_SECOND = 32_000
 _OTHER_FILES_BYTES = 64 * 2**20
 
 
-def _check_temp_disk(metadata: dict, config: Config, work_path: Path) -> None:
+def _check_temp_disk(metadata: dict, config: Config, work_path: Path) -> int:
     """Refuse a video whose import would need more temporary disk than RECIPE_MAX_TEMP_DISK_MB or is free.
 
     The estimate is the work directory's peak: yt-dlp keeps the two streams next to the merged MP4 until it has
-    written it (twice the download), then the WAV and the other files come on top.
+    written it (twice the download), then the WAV and the other files come on top. Return the download estimate.
     """
-    need = (2 * sources.download_estimate(metadata) + math.ceil(metadata["duration"] * _WAV_BYTES_PER_SECOND)
-            + _OTHER_FILES_BYTES)
+    estimate = sources.download_estimate(metadata)
+    need = 2 * estimate + math.ceil(metadata["duration"] * _WAV_BYTES_PER_SECOND) + _OTHER_FILES_BYTES
     limit = config.max_temp_disk_mb * 2**20
     if need > limit:
         raise WorkDirError(
@@ -861,10 +963,12 @@ def _check_temp_disk(metadata: dict, config: Config, work_path: Path) -> None:
             f"Not enough free disk space for the import: it needs about {_mib(need)}, and {_mib(free)} is free in "
             f"{config.work_root}. Free some space, or set RECIPE_WORK_ROOT to a larger disk."
         )
+    return estimate
 
 
 def _transcripts(
     url: str, metadata: dict, video: Path, config: Config, work_path: Path, *, keep_artifacts: bool,
+    progress: _Progress,
 ) -> tuple[transcript.Transcript, transcript.Transcript | None, list[str]]:
     """The transcript, the captions that cross-check it, and warnings about the transcript (ADR 0005).
 
@@ -877,9 +981,11 @@ def _transcripts(
     Whisper failure, the import fails. When Whisper hears no speech but the captions have some, Whisper's result stands
     and the warning says so.
     """
+    progress.stage(3, "Getting the transcript")
     track = transcript.select_caption_track(metadata)
     subtitles_failed = None  # why the manual subtitles could not be used
     if track is not None and track.provenance == "manual-subtitles":
+        progress.note("reading the manual subtitles")
         try:
             subtitles = transcript.caption_transcript(url, track, work_path)
         except (sources.SourceError, transcript.TranscriptError) as error:
@@ -894,13 +1000,16 @@ def _transcripts(
         track = transcript.select_caption_track(metadata, include_manual=False)
     captions = None
     if track is not None:
+        progress.note("reading YouTube's automatic captions")
         with contextlib.suppress(sources.SourceError, transcript.TranscriptError):
             captions = transcript.caption_transcript(url, track, work_path)
+    progress.note("preparing the audio for Whisper")
     audio = media.extract_audio(video, work_path / "audio.wav")
     try:
-        transcript.download_whisper_models(config.whisper_model_dir)
+        transcript.download_whisper_models(config.whisper_model_dir, progress=progress.note)
         whisper = transcript.transcribe_audio(
             audio, config.whisper_model_dir, language=_metadata_text(metadata, "language"), keep_audio=keep_artifacts,
+            progress=progress.note,
         )
     except transcript.WhisperUnavailable as error:
         if captions is None:

@@ -161,7 +161,7 @@ def make_frames(tmp_path):
 
 
 def run(fake, frames=(), *, transcript=TRANSCRIPT, title="Kakuni", description="Pork belly braised in soy.",
-        captions=None):
+        captions=None, progress=None):
     return synthesize(
         transcript=transcript,
         captions=captions,
@@ -171,6 +171,7 @@ def run(fake, frames=(), *, transcript=TRANSCRIPT, title="Kakuni", description="
         ollama_url="http://ollama.test:11434",
         model=MODEL,
         transport=httpx.MockTransport(fake),
+        progress=progress,
     )
 
 
@@ -248,7 +249,15 @@ def test_requests_use_the_adr_0004_settings(lock_path, make_frames):
 def test_frames_are_batched_and_labelled(lock_path, make_frames):
     frames = make_frames(*range(0, 140, 10))
     fake = FakeOllama(lock_path)
-    run(fake, frames)
+    notes = []
+    run(fake, frames, progress=notes.append)
+    assert notes == [
+        "drafting the recipe",
+        "analysing the frames, batch 1 of 3",
+        "analysing the frames, batch 2 of 3",
+        "analysing the frames, batch 3 of 3",
+        "drafting the recipe",
+    ]
 
     batches = fake.frame_chats()
     assert [len(body["messages"]) - 2 for body in batches] == [6, 6, 2]
@@ -653,7 +662,14 @@ def test_caption_check_is_a_separate_request_after_the_recipe(lock_path, make_fr
     captions = dataclasses.replace(CAPTIONS, segments=(*CAPTIONS.segments, TranscriptSegment(120.0, 121.0, attack)))
     _, without = recipe_request(lock_path, make_frames(10, 20))
     fake = FakeOllama(lock_path, observations=OBSERVATIONS)
-    result = run(fake, make_frames(10, 20), captions=captions)
+    notes = []
+    result = run(fake, make_frames(10, 20), captions=captions, progress=notes.append)
+    assert notes == [
+        "drafting the recipe",
+        "analysing the frames, batch 1 of 1",
+        "drafting the recipe",
+        "checking quantities against YouTube's automatic captions",
+    ]
 
     # The recipe request is exactly the one without captions: they cannot change the draft.
     assert fake.recipe_chat()["messages"][1]["content"] == without

@@ -12,6 +12,7 @@ import json
 import re
 import subprocess
 import wave
+from collections.abc import Callable
 from dataclasses import dataclass
 from http.client import HTTPException
 from pathlib import Path
@@ -92,14 +93,14 @@ _VAD_MODEL = _WhisperModel(
 )
 
 
-def download_whisper_models(model_dir: Path) -> None:
+def download_whisper_models(model_dir: Path, *, progress: Callable[[str], None] | None = None) -> None:
     """Ensure both pinned models are verified in model_dir, reusing valid files."""
     try:
         model_dir.mkdir(parents=True, exist_ok=True)
     except OSError:
         raise WhisperUnavailable("Cannot create the Whisper model directory; check its permissions.") from None
     for model in (_WHISPER_MODEL, _VAD_MODEL):
-        _ensure_model(model_dir, model)
+        _ensure_model(model_dir, model, progress=progress)
 
 
 def unverified_whisper_models(model_dir: Path) -> list[str]:
@@ -122,7 +123,7 @@ def _verified(path: Path, model: _WhisperModel) -> bool:
         return hashlib.file_digest(existing, "sha256").hexdigest() == model.sha256
 
 
-def _ensure_model(model_dir: Path, model: _WhisperModel) -> None:
+def _ensure_model(model_dir: Path, model: _WhisperModel, *, progress: Callable[[str], None] | None) -> None:
     destination = model_dir / model.name
     temporary_path = None
     try:
@@ -133,6 +134,8 @@ def _ensure_model(model_dir: Path, model: _WhisperModel) -> None:
         size = 0
         with NamedTemporaryFile(dir=model_dir, prefix=f".{model.name}.", delete=False) as target:
             temporary_path = Path(target.name)
+            if progress is not None:
+                progress("downloading the Whisper models (about 0.9 GB, first time only)")
             with urlopen(url, timeout=60) as response:
                 while chunk := response.read(1024 * 1024):
                     size += len(chunk)
@@ -335,6 +338,7 @@ def transcribe_audio(
     *,
     language: str | None = None,
     keep_audio: bool = False,
+    progress: Callable[[str], None] | None = None,
 ) -> Transcript:
     """Transcribe a scratch 16 kHz mono WAV using previously verified models.
 
@@ -357,7 +361,9 @@ def transcribe_audio(
             scratch = Path(directory).absolute()
             prefix = scratch / "transcript"
             first, middle = _write_language_windows(wav_path, scratch)
-            with gpu.gpu_lock() as lock_fd:
+            with gpu.gpu_lock(progress=progress) as lock_fd:
+                if progress is not None:
+                    progress("transcribing the audio with Whisper")
                 selected, warning = _select_whisper_language(
                     hint,
                     _detect_language([*args, "-f", str(first)], lock_fd),

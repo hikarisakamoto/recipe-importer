@@ -276,11 +276,17 @@ want it). When the forced import produces exactly the same recipe and cover as b
 returned instead of a copy.
 
 Several URLs (the arguments first, then the `--file` lines) are imported one at a time; options go before or after
-all URLs. A failed import does not stop the others. Progress and errors go to stderr; at the end, stdout lists each
-URL as `imported: URL -> recipe link`, `skipped: URL -> recipe link (already in Mealie)`, `failed: URL (reason)` or
+all URLs. A failed import does not stop the others. At the end, stdout lists each URL as
+`imported: URL -> recipe link`, `skipped: URL -> recipe link (already in Mealie)`, `failed: URL (reason)` or
 `not started: URL`, then the totals. The exit
 status is 1 if any import failed. Ctrl-C or SIGTERM stops the batch after the current import's cleanup, and the
 summary still lists what was not started.
+
+On stderr, each import starts with the Mealie duplicate check (unless you use `--force`), then shows stages
+`[1/5]` through `[5/5]`. Notes show the transcript source, which frame batch Ollama is analysing, and whether
+the import is waiting for the GPU. In an interactive terminal the current line updates with the stage's elapsed
+time; otherwise each update is a plain line. Progress is kept out of the diagnostics log and contains no URLs,
+video titles or recipe content. Stdout still contains only the recipe link or batch summary.
 
 Each import ends with a resource line on stderr, also when it fails, for example (illustrative values):
 
@@ -400,10 +406,11 @@ Every command that does work (`import`, `publish`, `cleanup`, `storage`; not `do
 `$XDG_STATE_HOME/recipe/importer.log` (default `~/.local/state/recipe/importer.log`, private to your user). The file
 rotates at 256 KiB and three older files are kept, so the logs never exceed about 1 MiB.
 
-The log holds operation names, video IDs, timings, sizes, HTTP status codes, outcomes, the exception type of a
-failure and each import's resource line. It never holds the Mealie token, authorization headers, URLs, error
-messages, recipe or request bodies, tool output, transcripts or media; the token, authorization headers and URLs are
-also redacted as a safeguard. The full error message is printed on stderr instead.
+The log holds operation names, video IDs, timings (including time spent waiting for the GPU lock), sizes, HTTP
+status codes, outcomes, the exception type of a failure and each import's resource line. It never holds the Mealie
+token, authorization headers, URLs, error messages, recipe or request bodies, tool output, transcripts or media;
+the token, authorization headers and URLs are also redacted as a safeguard. The full error message is printed
+on stderr instead.
 
 A log that cannot be written never fails a command: it prints one warning on stderr and carries on without the log.
 
