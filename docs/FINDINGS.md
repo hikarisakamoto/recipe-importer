@@ -2007,6 +2007,8 @@ acceptance of an exact transcript marker. Unlinked steps are reported separately
   to `recipe-i8j.13`). The lexical checks for `folhas` and `metade` are also false positives
   (`recipe-i8j.54`). The ignored opening is black, as expected (`recipe-i8j.22`).
 
+2026-12-02 (`recipe-i8j.53`): A read-only validator replay of the retained PT2 rows removed all eight section-qualified warnings and kept both genuine missing-quantity warnings.
+
 ### Covers and saved step pictures
 
 | Source | Cover | Step pictures | Visual check |

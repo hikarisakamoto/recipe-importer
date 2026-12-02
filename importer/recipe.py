@@ -226,19 +226,35 @@ def validate_draft(
     # model warning for an ingredient that does have a quantity is the strongest sign of an invented one: keep it.
     not_stated = []
     unquantified = set()
+    stated = {}
+    stated_by_section = {}
     for ingredient in ingredients:
+        name = ingredient.name.strip()
         if ingredient.quantity is None:
-            warning = f"{_NOT_STATED}{ingredient.name.strip()}"
-            unquantified.add(_warning_key(warning))
+            unquantified.add(_warning_key(name))
             if _warning_key(ingredient.notes or "") not in _STATED_AMOUNT_NOTES:
-                not_stated.append(warning)
-    stated = {_warning_key(i.name): i.name.strip() for i in ingredients if i.quantity is not None}
+                not_stated.append(f"{_NOT_STATED}{name}")
+        else:
+            stated[_warning_key(name)] = name
+            section = (ingredient.section or "").strip()
+            if section:
+                label = f"{name} ({section})"
+                stated_by_section[_section_warning_key(_warning_key(label))] = label
     model_warnings = []
     for warning in draft.warnings:
-        key = _warning_key(warning)
-        if key in unquantified or _mentions_any(warning, non_recipe_frame_seconds):
+        if _mentions_any(warning, non_recipe_frame_seconds):
             continue
-        name = key.startswith(_NOT_STATED_KEY) and stated.get(key.removeprefix(_NOT_STATED_KEY))
+        key = _warning_key(warning)
+        name = None
+        if key.startswith(_NOT_STATED_KEY):
+            name_key = key.removeprefix(_NOT_STATED_KEY)
+            if name_key in unquantified:
+                continue
+            name = stated.get(name_key)
+            if name is None and re.fullmatch(r".+ \(.+\)", name_key):
+                name = stated_by_section.get(_section_warning_key(name_key))
+                if name is None:
+                    continue  # the row check already covers unquantified rows; absent rows have no quantity to check
         model_warnings.append(f"Check the quantity of {name}: the model reported it as not stated." if name
                               else warning)
     unsupported = _evidence_warnings(ingredients, sent_evidence) if sent_evidence is not None else []
@@ -546,6 +562,10 @@ def _mentions_any(warning: str, seconds: Collection[int]) -> bool:
 
 def _warning_key(warning: str) -> str:
     return " ".join(warning.casefold().split()).rstrip(".!")
+
+
+def _section_warning_key(key: str) -> str:
+    return re.sub(r"(?<=\() | (?=\))", "", key)
 
 
 def _unique(warnings: list[str]) -> list[str]:

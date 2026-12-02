@@ -475,6 +475,34 @@ def test_quantity_not_stated_warnings_come_from_code():
     ]
 
 
+def test_section_qualified_quantity_warnings_are_reconciled_with_the_matching_row():
+    rows = [
+        ("lemon juice", "Dressing", None, "to taste"),
+        ("lemon juice", "Filling", 2, None),
+        ("sugar", "Filling", None, None),
+        ("sugar", "Topping", None, None),
+        ("cream", "Dressing", None, "as needed"),
+    ]
+    data = load("draft.json") | {"ingredients": [
+        {"name": name, "section": section, "quantity": quantity, "notes": notes, "unit": None,
+         "originalText": None, "optional": False}
+        for name, section, quantity, notes in rows
+    ], "warnings": [
+        "Quantity not stated for lemon juice (dressing)",
+        "quantity not stated for Lemon  Juice ( FILLING ).",
+        "Quantity not stated for lemon juice (topping)",
+        "Quantity not stated for sugar (filling)",
+        "Quantity not stated for sugar (topping)",
+        "Quantity not stated for cream (dressing)",
+        "Quantity not stated for cream (topping)",
+    ]}
+
+    assert validate(data).warnings == [
+        "Check the quantity of lemon juice (Filling): the model reported it as not stated.",
+        "Quantity not stated for sugar",
+    ]
+
+
 NON_RECIPE_NOTICE = "Frames at 02:30, 1:02:05 were ignored because they do not show this recipe."
 
 
