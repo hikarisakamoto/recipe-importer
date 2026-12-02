@@ -2172,3 +2172,101 @@ Follow-ups: creator comments (`recipe-822.2`), short-video sampling (`recipe-822
 detail (`recipe-822.5`), packed ingredient lines (`recipe-822.6`), and unsupported inferences
 (`recipe-822.7`), and the Kingfish no-speech result (`recipe-822.8`). Link/picture and
 substitution evidence is appended to the existing `recipe-d81.7` and `recipe-d81.8`.
+
+## YouTube creator comment probe (2026-12-02, recipe-822.2)
+
+**Result:** Four requests and a median of 1.67 s per video recovered the known
+comment-only recipe with the cheapest tested profile. The fettuccine recipe and
+a links-only V1 comment were the only uploader comments returned at any depth.
+PT1's pin was not uploader-authored. See [proposed ADR 0009](decisions/0009-creator-comments-as-evidence.md).
+
+### Method and cost
+
+Tested the eight Shorts above and long-panel V1 (`-Hay0V7JaqE`), V2 (`IrYmAtIYV-0`) and
+PT1 (`bZOWHzZFdRE`) with anonymous yt-dlp 2026.11.23. Each cell represents one fresh
+process, sequential, on the same connection. No GPU, media, cookies, yt-dlp config
+or disk cache. Common flags:
+
+```text
+--ignore-config --no-cache-dir --js-runtimes node --no-playlist --skip-download
+--socket-timeout 8 --extractor-retries 0 --ignore-no-formats-error -J
+```
+
+For comment runs, add `--write-comments` and
+`--extractor-args 'youtube:max_comments=N,all,0,0,1;comment_sort=top;player_client=web;player_skip=configs,js'`.
+The no-comments control used the same `web` client and skip settings without the
+comment flags. The API-only variant adds `webpage` to `player_skip`; it retains the
+initial-data and player requests. A harness counted yt-dlp request-dispatch calls
+(including failed calls, not individual redirects/internal HTTP hops) and measured
+wall time including process startup. It held stdout/stderr in memory and reported
+only counts, status categories and uploader comment structure.
+
+Cells are **seconds / requests / top-level rows returned**. A dash means no lookup,
+not zero comments on the video.
+
+| Video | Control | Cap 1 | Cap 5 | Cap 20 | Cap 40 | API-only cap 5 |
+|---|---:|---:|---:|---:|---:|---:|
+| Soup | 1.84 / 3 / — | 2.30 / 5 / 1 | 2.36 / 5 / 5 | 2.09 / 5 / 20 | 3.40 / 6 / 40 | 1.85 / 4 / 5 |
+| Stir-fry | 1.87 / 3 / — | 2.03 / 5 / 1 | 2.14 / 5 / 5 | 2.03 / 5 / 16 | 2.05 / 5 / 16 | 1.50 / 4 / 5 |
+| Curry | 2.07 / 3 / — | 2.03 / 5 / 1 | 2.21 / 5 / 5 | 2.02 / 5 / 20 | 2.40 / 6 / 21 | 1.59 / 4 / 5 |
+| Curau | 2.08 / 3 / — | 2.07 / 5 / 1 | 2.19 / 5 / 5 | 2.10 / 5 / 20 | 2.31 / 6 / 40 | 1.74 / 4 / 5 |
+| Egg | 1.76 / 3 / — | 2.34 / 5 / 1 | 2.28 / 5 / 5 | 2.26 / 5 / 20 | 3.12 / 6 / 40 | 1.95 / 4 / 5 |
+| Strawberry | 1.75 / 3 / — | 2.00 / 5 / 1 | 2.12 / 5 / 5 | 1.96 / 5 / 11 | 2.07 / 5 / 11 | 1.67 / 4 / 5 |
+| Pastry | 1.73 / 3 / — | 2.20 / 5 / 1 | 2.03 / 5 / 5 | 2.24 / 5 / 20 | 2.08 / 6 / 28 | 1.55 / 4 / 5 |
+| Fettuccine | 1.78 / 3 / — | 2.10 / 5 / 1 | 1.90 / 5 / 5 | 1.99 / 5 / 18 | 2.11 / 5 / 18 | 1.71 / 4 / 5 |
+| V1 | 1.75 / 3 / — | 2.15 / 5 / 1 | 2.15 / 5 / 5 | 2.21 / 5 / 20 | 2.17 / 6 / 25 | 1.49 / 4 / 5 |
+| V2 | 1.76 / 3 / — | 2.36 / 5 / 1 | 2.29 / 5 / 5 | 2.04 / 5 / 20 | 2.32 / 6 / 40 | 1.66 / 4 / 5 |
+| PT1 | 1.78 / 3 / — | 2.54 / 5 / 1 | 2.50 / 5 / 5 | 2.47 / 5 / 20 | 2.96 / 6 / 40 | 2.04 / 4 / 5 |
+| Median time | 1.78 | 2.15 | 2.19 | 2.09 | 2.31 | 1.67 |
+
+Caps 1, 5 and 20 each added two `/youtubei/v1/next` continuations to the control:
+one for the comments header and one for the top-sorted page. Cap 40 fetched an
+extra page on 8/11 videos and found no additional uploader comments. API-only
+cap 5 was 1.49–2.04 s with one player call, one initial-data call and two comment
+continuations per video. Those four calls are all additional when the profile
+runs separately from required importer metadata. Cap 1 would return fewer viewer
+rows but did not save a comment request. This is a small, single-day panel;
+wall-time differences between caps on the same page do not establish a speed ranking.
+
+### Fields, authorship and recovery
+
+- At every cap, all 645 returned rows (repeated across runs) had non-null `is_pinned`,
+  `author_is_uploader`, `author_id`, `text`, `timestamp` and `parent`; all were
+  `parent="root"`. `timestamp` is a Unix time parsed by yt-dlp from a display date
+  or relative time. It may be approximate or missing on other responses and has no
+  relation to the video timeline.
+- Top-level `uploader_id` and `channel_id` were available on all videos. The two
+  `author_is_uploader=true` rows per run matched their video's `channel_id`; no comment
+  `author_id` matched `uploader_id`. The three first-position pins per run were
+  Fettuccine and V1 (uploader-authored) and PT1 (other author). No other uploader
+  comment appeared through cap 40.
+- Fettuccine: pinned rank 1, 2,029 characters, 28 lines (24 nonblank); ingredient
+  and method headings, 12 lines matching quantity/unit markers, eight numbered steps,
+  no URLs; 800 estimated text tokens before prompt wrapping. This is the known full
+  measured recipe; recovered in all five comment trials (1/1 known recipe on the
+  panel). V1: pinned rank 1, 347 characters, five lines with URLs, no ingredient or
+  method list; 161 estimated text tokens. No linked content was fetched.
+- No full enumeration or ground truth for unpinned comments outside the returned
+  pages: absence in this probe does not show that they do not exist. The earlier
+  unpinned Kingfish pilot is outside this panel. These trials measured retrieval,
+  not whether synthesis produces a better draft with the comment.
+
+### Failures and interpretation
+
+- A preliminary default-client check on Fettuccine failed both without comments
+  (2.24 s, six requests) and with cap 20 (2.14 s, six requests); the watch
+  request returned HTTP 429 and yt-dlp reported a bot check before any comment
+  continuation or usable JSON. Thus an ordinary metadata failure cannot be taken
+  as evidence that the video has no comments.
+- The web-only profile with the watch page enabled had one watch HTTP 429 per
+  video per run; yt-dlp continued via the API. No comment continuation failed.
+  API-only cap 5 omitted that request and saw no 429 or bot check. All bounded
+  comment runs yielded lists (11/11 per profile/cap); the no-formats diagnostic
+  was expected for a query that deliberately does not require playable media.
+- No disabled comments, age/region gate, 403, timeout or comment-extractor
+  failure observed in this panel. In the installed extractor, disabled comments
+  can produce `comments: null`; an unavailable or interrupted extraction may
+  also leave the field absent or fail the command. Do not retry through access
+  gates, diagnose those outcomes as empty recipe evidence rather than a failed
+  import, or forward raw diagnostics. These cases are proposed mocked tests, not
+  measured results.
