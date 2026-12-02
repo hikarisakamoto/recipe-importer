@@ -1057,6 +1057,8 @@ Record relevant test results in Beads before closing implementation tasks.
 
 ## 19. Implementation phases
 
+Implementation phases 0–3 are complete for the first release, v0.1.0. The sections below describe their original scope.
+
 ### Phase 0 — Investigation and project foundation
 
 - Initialize Git and Beads.
@@ -1186,5 +1188,3 @@ The guiding principles are:
 **Clean everything else.**
 
 **Leave every unfinished task in a state that another agent can resume.**
-
-Begin with Phase 0, including Beads initialization and the persistent development workflow.

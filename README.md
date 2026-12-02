@@ -1,11 +1,30 @@
 # Local YouTube Recipe Library
 
-Turns YouTube cooking videos into recipes in a self-hosted [Mealie](https://mealie.io) instance on the LAN.
-All inference runs locally (Ollama on the main computer); Mealie on the HomeLab stays usable when the main computer
-is off.
+[![CI](https://github.com/hikarisakamoto/recipe-importer/actions/workflows/ci.yml/badge.svg)](https://github.com/hikarisakamoto/recipe-importer/actions/workflows/ci.yml)
 
-**Status:** Phase 1 (end-to-end vertical slice). The `recipe` CLI imports one YouTube video at a time.
-Maintainers track progress in a private Beads database.
+The `recipe` CLI turns YouTube cooking videos into structured recipes in your self-hosted [Mealie](https://mealie.io)
+library. It combines captions or local transcription with video frames using Ollama on your Linux computer, then
+publishes ingredients, instructions, links to video timestamps, and pictures when available. Mealie stays usable
+when the computer doing the imports is off.
+
+**Status:** Implementation phases 0–3 are complete. First release: **v0.1.0**. License: **MIT**.
+See [known limitations and verification results](docs/FINDINGS.md#final-end-to-end-verification-2026-12-02-recipe-i8j7).
+
+## Quick start
+
+1. [Deploy Mealie](deployment/README.md) on your LAN and create an API token for the dedicated importer user.
+2. [Install the importer and its prerequisites](#main-computer-the-importer) on Linux. The documented setup uses
+   an AMD GPU with Vulkan for Ollama and whisper.cpp.
+3. [Configure the Mealie URL and token](#configuration) and make sure Ollama is running with the configured model.
+4. Check the setup and import a video:
+
+   ```bash
+   recipe doctor
+   recipe import 'https://www.youtube.com/watch?v=VIDEO_ID'
+   ```
+
+On success, the import prints the URL of the recipe in Mealie. The CLI also supports
+[batch imports](#import-a-recipe).
 
 ## How it fits together
 
@@ -42,9 +61,10 @@ nightly backups. Mealie is published on the HomeLab's LAN address only ([Network
 
 ### Main computer: the importer
 
-Tested on an Arch-based system (Omarchy) with an AMD GPU running Vulkan ([docs/FINDINGS.md](docs/FINDINGS.md) §1);
-other distributions name the packages differently. Everything comes from system packages, with no user-space builds
-([ADR 0005](docs/decisions/0005-transcript-sources-and-asr-engine.md)).
+The importer needs Linux, Python 3.12 or newer, yt-dlp with Node.js, FFmpeg (including `ffprobe`), and a running
+Ollama server with the configured model. Install `whisper-cli` for local transcription when a video has no usable
+manual subtitles. The commands below use Arch-based Linux with an AMD GPU and Vulkan, the tested setup
+([docs/FINDINGS.md](docs/FINDINGS.md) §1); other distributions use different package names.
 
 1. System packages (asks for your password):
 
@@ -69,11 +89,22 @@ other distributions name the packages differently. Everything comes from system 
 
    Ollama listens on `127.0.0.1:11434` by default. Leave `OLLAMA_HOST` unset so that it stays there.
 
-3. The importer, from a checkout of this repository. It needs Python 3.12 or newer; uv downloads one if the system
-   has none.
+3. Copy the `.whl` asset URL from the [GitHub release](https://github.com/hikarisakamoto/recipe-importer/releases).
+   Set `WHEEL_URL` to that full URL, then install:
 
    ```bash
-   git clone <repository-url> ~/recipe-importer
+   uv tool install "$WHEEL_URL"
+   recipe --version
+   ```
+
+   Alternatively, with Python 3.12 or newer available to pipx, run `pipx install "$WHEEL_URL"`.
+   If the shell does not find `recipe`, run `uv tool update-shell` or `pipx ensurepath`, depending on which tool
+   you used, then open a new terminal.
+
+   To install from a source checkout instead:
+
+   ```bash
+   git clone https://github.com/hikarisakamoto/recipe-importer.git ~/recipe-importer
    cd ~/recipe-importer
    uv tool install -e .     # puts `recipe` on PATH (~/.local/bin); -e keeps it pointing at this checkout
    recipe --version
@@ -90,7 +121,7 @@ other distributions name the packages differently. Everything comes from system 
 
 ## Configuration
 
-Secrets never go into git. Copy the `*.env.example` templates to `.env` files and fill them in locally.
+Secrets never go into git. Use the example env files as templates and fill in the values locally.
 
 - Mealie (HomeLab): [deployment/README.md](deployment/README.md) — deploy, first start, importer user, advisory
   watch and upgrade with a backup.
@@ -99,6 +130,9 @@ Secrets never go into git. Copy the `*.env.example` templates to `.env` files an
 In Mealie, create a dedicated **non-admin** importer user with **Can organize group data** enabled. This permission
 is needed to create missing units and foods; leave management and invitation permissions off. Create an API token
 for that user and set `RECIPE_MEALIE_TOKEN`.
+
+Download the raw [importer.env.example](importer.env.example) if you installed from a release wheel. From the
+directory containing the template, run:
 
 ```bash
 mkdir -p ~/.config/recipe

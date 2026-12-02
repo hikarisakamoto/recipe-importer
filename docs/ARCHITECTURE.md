@@ -1,6 +1,7 @@
 # Architecture
 
-Status: Phase 0 proposal, 2026-11-27. Requirements: [PROJECT.md](PROJECT.md). Decisions:
+This document describes the importer and Mealie deployment for the first release, v0.1.0.
+Requirements: [PROJECT.md](PROJECT.md). Decisions:
 [0001 Beads sync](decisions/0001-beads-sync-strategy.md), [0002 Python](decisions/0002-implementation-language.md),
 [0003 custom extractor + Mealie as publishing target](decisions/0003-custom-extractor-mealie-as-publishing-target.md),
 [0004 model and inference settings](decisions/0004-model-and-inference-settings.md),
