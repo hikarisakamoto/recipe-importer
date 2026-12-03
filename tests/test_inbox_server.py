@@ -1,15 +1,18 @@
 import json
 import logging
+import re
 import sqlite3
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
+from html import escape
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Barrier, Thread
+from urllib.parse import urlencode
 
 import pytest
 
@@ -84,10 +87,15 @@ def test_migrate_empty_file_and_preserve_existing_state(config, clock):
     job_id = store.submit(video())
     store.set_paused(True)
     with closing(sqlite3.connect(config.db)) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        db.execute("DROP TABLE inbox_secret")
+        db.execute("PRAGMA user_version = 1")
     reopened = InboxStore(config, clock=clock)
     assert reopened.snapshot() == store.snapshot()
     assert job(reopened, job_id)["created_at"] == clock.now
+    assert len(reopened.csrf_key) == 32
+    assert reopened.csrf_key != store.csrf_key
+    assert InboxStore(config, clock=clock).csrf_key == reopened.csrf_key
 
 
 def test_submit_canonicalises_and_enforces_partial_unique_index(config, store):
@@ -344,6 +352,188 @@ def test_http_claim_result_validation_and_idempotency(config, clock):
         assert (done["state"], done["outcome"], done["recipe_url"], done["attempts"]) == (
             "done", "imported", RECIPE, 2,
         )
+
+
+@pytest.fixture
+def inbox(config, clock, monkeypatch):
+    monkeypatch.setattr("importer.inbox_server.mealie_available", lambda url: True)
+    with serving(InboxServer(config, clock=clock)) as server:
+        yield server
+
+
+def browser_request(server, path, *, body=None, headers=None):
+    method = "GET" if body is None else "POST"
+    if isinstance(body, dict):
+        body = urlencode(body)
+    with closing(HTTPConnection(*server.server_address, timeout=5)) as connection:
+        connection.request(method, path, body=body, headers=headers or {})
+        response = connection.getresponse()
+        return response.status, dict(response.getheaders()), response.read().decode()
+
+
+def form_token(server):
+    page = browser_request(server, "/")[2]
+    return re.search(r'name="csrf" value="([^"]+)"', page)[1]
+
+
+def origin(server):
+    host, port = server.server_address
+    return f"http://{host}:{port}"
+
+
+def form_post(server, path, body, flag, *, media_type="application/x-www-form-urlencoded", **headers):
+    status, reply_headers, content = browser_request(
+        server, path, body=body, headers={"Content-Type": media_type, **headers},
+    )
+    assert status == 303
+    assert reply_headers["Location"] == f"/?m={flag}"
+    assert content == ""
+
+
+def failed_job(store, index, reason):
+    job_id = store.submit(video(index))
+    for _ in range(3):
+        store.run_now()
+        record(store, store.claim(), "failed", reason=reason)
+    return job_id
+
+
+def test_inbox_page_status_jobs_and_escaping(inbox, config, clock, monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger="importer.inbox_server")
+    probe_calls = []
+
+    def probe(url):
+        probe_calls.append(url)
+        return len(probe_calls) == 1
+
+    monkeypatch.setattr("importer.inbox_server.mealie_available", probe)
+    status, headers, page = browser_request(inbox, "/")
+    assert status == 200
+    assert "Mealie: reachable · PC: offline, never seen · Ollama: unknown" in page
+    assert headers["Content-Type"] == "text/html; charset=utf-8"
+    assert headers["Content-Security-Policy"] == (
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    )
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert headers["Referrer-Policy"] == "no-referrer"
+    assert headers["Cache-Control"] == "no-store"
+    assert 'name="viewport"' in page and 'inputmode="url"' in page and "autofocus" in page
+
+    payload = """"><script>alert('page-secret')</script>&"""
+    store = inbox.store
+    failed = failed_job(store, 1, payload)
+    done = store.submit(video(2))
+    record(store, store.claim(), "imported", recipe_url=RECIPE)
+    delayed = store.submit(video(3))
+    record(store, store.claim(), "failed", reason="Waiting to retry")
+    running = store.submit(video(4))
+    assert store.claim()["id"] == running
+    store.heartbeat("0.1.0", "down", problem=payload, idle=False)
+    store.set_paused(True)
+    clock.now += 180
+    status, _, page = browser_request(inbox, "/?" + urlencode({"url": payload, "m": payload}))
+    assert status == 200
+    assert "Mealie: unreachable · PC: online · Ollama: down" in page
+    assert all(f"<strong>{state}</strong>" in page for state in ("queued", "running", "done", "failed", "Paused"))
+    assert page.count(escape(payload)) == 3  # pre-fill, reason and worker problem; never the message flag
+    assert f'value="{escape(payload)}"' in page
+    assert "<script" not in page.lower() and TOKEN not in page
+    assert f'href="{RECIPE}" rel="noreferrer"' in page
+    assert 'href="https://www.youtube.com/watch?v=00000000002" rel="noreferrer"' in page
+    assert f'action="/jobs/{failed}/retry"' in page
+    assert f'action="/jobs/{done}/remove"' in page
+    assert f'action="/jobs/{delayed}/remove"' in page
+    assert f'action="/jobs/{running}/remove"' not in page
+    assert 'action="/resume"' in page and "<button disabled>Run now</button>" in page
+    assert "Attempts: 1 · Next attempt:" in page and " UTC" in page
+    assert page.index("<strong>running") < page.index("<strong>queued") < page.index("<strong>done")
+    assert "GET / 200" in caplog.messages and "page-secret" not in caplog.text
+
+    store.heartbeat("0.1.0", "up")
+    clock.now += 179
+    assert "PC: online · Ollama: up" in browser_request(inbox, "/")[2]
+    clock.now += 1
+    assert "PC: offline, last seen 3 minutes ago · Ollama: up" in browser_request(inbox, "/")[2]
+    assert probe_calls == [config.mealie_url] * 4
+
+
+def test_inbox_form_actions_and_get_never_mutates(inbox, clock, caplog):
+    caplog.set_level(logging.INFO, logger="importer.inbox_server")
+    store = inbox.store
+    failed = failed_job(store, 1, "Import failed")
+    delayed = store.submit(video(2))
+    record(store, store.claim(), "failed", reason="Waiting to retry")
+    retry = f"/jobs/{failed}/retry"
+    remove = f"/jobs/{delayed}/remove"
+    token = form_token(inbox)
+    before = store.snapshot()
+    assert browser_request(inbox, "/?" + urlencode({"url": video(3), "m": "queued"}))[0] == 200
+    for path in ("/submit", "/pause", "/resume", "/run-now", retry, remove):
+        assert browser_request(inbox, path + "?" + urlencode({"csrf": token, "url": video(3)}))[0] == 405
+    assert store.snapshot() == before
+
+    headers = {"Origin": origin(inbox)}
+    body = {"csrf": token}
+    form_post(inbox, "/submit?hide-query", {**body, "url": video(3)}, "queued", **headers)
+    assert "Video queued." in browser_request(inbox, "/?m=queued")[2]
+    form_post(inbox, "/submit", {**body, "url": video(3)}, "duplicate", **headers)
+    form_post(inbox, "/submit", {**body, "url": "https://example.test/"}, "invalid", **headers)
+    form_post(inbox, "/pause", body, "paused", **headers)
+    assert store.snapshot()[0]["paused"]
+    form_post(inbox, "/run-now", body, "run-now", **headers)
+    assert job(store, delayed)["next_attempt_at"] == clock.now
+    assert store.claim() is None
+    form_post(inbox, "/resume", body, "resumed", Referer=origin(inbox) + "/?page")
+    assert not store.snapshot()[0]["paused"]
+    form_post(inbox, retry, body, "retried", **headers)
+    assert (job(store, failed)["state"], job(store, failed)["attempts"]) == ("queued", 0)
+    form_post(inbox, retry, body, "conflict", **headers)
+    form_post(inbox, remove, body, "removed", **headers)
+    form_post(inbox, remove, body, "missing", **headers)
+    assert delayed not in {row["id"] for row in store.snapshot()[1]}
+    assert "POST /submit 303" in caplog.messages and "hide-query" not in caplog.text
+    assert token not in caplog.text
+
+
+def test_inbox_rejects_bad_csrf_origin_and_form_bodies(inbox, clock):
+    token = form_token(inbox)
+    own = origin(inbox)
+    for headers in (
+        {}, {"Referer": own + ".example.test/"}, {"Origin": own + "/"},
+        {"Origin": "https://foreign.example.test", "Referer": own + "/"},
+        {"Origin": "null", "Referer": own + "/"},
+    ):
+        form_post(inbox, "/pause", {"csrf": token}, "forbidden", **headers)
+    for body in ("", {"csrf": token[:-1] + "z"}, f"csrf={token}&csrf={token}"):
+        form_post(inbox, "/pause", body, "forbidden", Origin=own)
+    form_post(inbox, "/pause", {"csrf": token}, "bad-form", media_type="text/plain", Origin=own)
+    large_body = f"csrf={token}&url="
+    large_body += "a" * (4096 - len(large_body))
+    form_post(inbox, "/submit", large_body, "invalid", Origin=own)
+    form_post(inbox, "/submit", large_body + "a", "too-large", Origin=own)
+    clock.now += 12 * 60 * 60
+    form_post(inbox, "/pause", {"csrf": token}, "forbidden", Origin=own)
+    assert not inbox.store.snapshot()[0]["paused"]
+    assert not inbox.store.snapshot()[1]
+
+
+def test_inbox_page_caps_rows_and_reports_full_queue(inbox, monkeypatch):
+    monkeypatch.setattr("importer.inbox_server._QUEUE_LIMIT", 51)
+    for index in range(51):
+        inbox.store.submit(video(index))
+    page = browser_request(inbox, "/")[2]
+    assert "Showing 50 of 51 jobs." in page
+    assert "00000000050" in page and "00000000000" not in page
+    form_post(inbox, "/submit", {"csrf": form_token(inbox), "url": video(51)}, "full", Origin=origin(inbox))
+
+
+def test_inbox_form_token_survives_restart(config, clock, monkeypatch):
+    monkeypatch.setattr("importer.inbox_server.mealie_available", lambda url: False)
+    with serving(InboxServer(config, clock=clock)) as server:
+        token = form_token(server)
+    with serving(InboxServer(config, clock=clock)) as server:
+        form_post(server, "/pause", {"csrf": token}, "paused", Origin=origin(server))
+        assert server.store.snapshot()[0]["paused"]
 
 
 def test_mealie_probe_uses_only_the_unauthenticated_about_endpoint():

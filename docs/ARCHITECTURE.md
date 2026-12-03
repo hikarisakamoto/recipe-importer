@@ -150,6 +150,13 @@ admin warns). It exits 1 if a check fails and writes nothing, not even the log.
    GPU lock and reports the result. Run now makes queued jobs due; failed attempts back off by one day.
    See [ADR 0010](decisions/0010-home-import-inbox.md) for retry and recovery rules.
 
+### Inbox page
+
+`GET /` renders status and jobs; `?url=` only pre-fills the paste field. Browser actions use form POSTs
+to `/submit`, `/pause`, `/resume`, `/run-now`, and `/jobs/<id>/retry` or `/jobs/<id>/remove`, then redirect to `/`.
+POSTs require a 12-hour HMAC token (key stored in SQLite) and a matching Origin, or a matching Referer
+only when Origin is absent. The page uses origin-only referrers for form navigation and sends none on external links.
+
 ### Inbox worker API
 
 Worker requests are POSTs with `Authorization: Bearer <token>` (`RECIPE_INBOX_TOKEN` on the PC,

@@ -7,8 +7,8 @@ an application/json object of at most 4096 bytes:
 * /api/worker/heartbeat accepts {"version": str, "ollama": "up" | "down",
   "problem": str | null (optional), "idle": bool (optional, defaults to true)}.
   Returns 200 {"paused": bool, "due": bool}. An idle heartbeat immediately
-  requeues interrupted claims. Send idle=false while working. Due indicates a due job and no
-  outstanding claim; check paused separately before starting work.
+  requeues interrupted claims. Send idle=false while working. Due indicates a
+  due job and no outstanding claim; check paused separately before starting work.
 * /api/worker/claim accepts {}. Returns 200 {"id": int, "url": str,
   "claim_id": str}, or 204 with no body when it cannot claim.
 * /api/worker/jobs/<id>/result accepts {"claim_id": str, "outcome": str,
@@ -38,18 +38,22 @@ import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from time import time
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
 
-from importer.sources import canonicalise_url
+from importer.sources import SourceError, canonicalise_url
 
 _LOG = logging.getLogger(__name__)
 _DAY = 24 * 60 * 60
 _QUEUE_LIMIT = 200
 _BODY_LIMIT = 4096
+_CSRF_TTL = 12 * 60 * 60
+_PAGE_LIMIT = 50
 _TOKEN = re.compile(r"[A-Za-z0-9._~+/-]+=*")
 _CREDENTIAL = re.compile(
     r"""(?ix)
@@ -62,14 +66,35 @@ _CREDENTIAL = re.compile(
 _HEARTBEAT = "/api/worker/heartbeat"
 _CLAIM = "/api/worker/claim"
 _RESULT = re.compile(r"/api/worker/jobs/([1-9][0-9]{0,18})/result")
+_ACTIONS = ("/submit", "/pause", "/resume", "/run-now")
+_JOB_ACTION = re.compile(r"/jobs/([1-9][0-9]{0,18})/(retry|remove)")
+_HOST = re.compile(r"(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?")
+_MESSAGES = {
+    "queued": "Video queued.",
+    "duplicate": "That video is already queued or running.",
+    "full": "The inbox queue is full.",
+    "invalid": "Paste a valid YouTube video URL.",
+    "paused": "Inbox paused.",
+    "resumed": "Inbox resumed.",
+    "run-now": "Queued jobs are due at the PC’s next poll, as long as the inbox is resumed.",
+    "retried": "Job queued for retry.",
+    "removed": "Job removed.",
+    "missing": "Job not found.",
+    "conflict": "This action is unavailable for the job’s current state.",
+    "forbidden": "Form verification failed. Open the inbox again before retrying.",
+    "bad-form": "Invalid form submission.",
+    "too-large": "The form exceeds 4 KiB.",
+    "unavailable": "The inbox is temporarily unavailable.",
+}
 
 
 class InboxError(ValueError):
     """A validation or state conflict that a caller can present to the user."""
 
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, *, flag: str | None = None) -> None:
         super().__init__(message)
         self.status = status
+        self.flag = flag
 
 
 def _http_base(value: str) -> str:
@@ -164,9 +189,18 @@ class InboxStore:
                     )
                 """)
                 db.execute("INSERT INTO worker (id) VALUES (1)")
-                db.execute("PRAGMA user_version = 1")
-            elif version != 1:
+            if version < 2:
+                db.execute("""
+                    CREATE TABLE inbox_secret (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        csrf_key BLOB NOT NULL
+                    )
+                """)
+                db.execute("INSERT INTO inbox_secret VALUES (1, ?)", (secrets.token_bytes(32),))
+                db.execute("PRAGMA user_version = 2")
+            elif version != 2:
                 raise ValueError("Unsupported inbox database schema version.")
+            self.csrf_key = db.execute("SELECT csrf_key FROM inbox_secret WHERE id = 1").fetchone()[0]
             self._prune(db, int(self.clock()))
 
     @contextmanager
@@ -185,10 +219,10 @@ class InboxStore:
     def _check_queue_room(db: sqlite3.Connection, video_id: str) -> None:
         active = "state IN ('queued', 'running')"
         if db.execute(f"SELECT 1 FROM jobs WHERE {active} AND video_id = ?", (video_id,)).fetchone():
-            raise InboxError(409, "That video is already queued or running.")
+            raise InboxError(409, _MESSAGES["duplicate"], flag="duplicate")
         # Reserve the running job's slot so it can always go back on the queue.
         if db.execute(f"SELECT count(*) FROM jobs WHERE {active}").fetchone()[0] >= _QUEUE_LIMIT:
-            raise InboxError(409, "The inbox queue is full.")
+            raise InboxError(409, _MESSAGES["full"], flag="full")
 
     def snapshot(self) -> tuple[dict, list[dict]]:
         """Return the worker row (including Pause) and jobs for the inbox page."""
@@ -351,6 +385,114 @@ class InboxStore:
             db.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
 
 
+def _csrf_token(key: bytes, now: int) -> str:
+    timestamp = str(now)
+    signature = hmac.digest(key, timestamp.encode("ascii"), "sha256").hex()
+    return f"{timestamp}.{signature}"
+
+
+def _valid_csrf(token: str, key: bytes, now: int) -> bool:
+    if not re.fullmatch(r"[0-9]{1,19}\.[0-9a-f]{64}", token):
+        return False
+    timestamp = int(token.partition(".")[0])
+    return 0 <= now - timestamp < _CSRF_TTL and hmac.compare_digest(token, _csrf_token(key, timestamp))
+
+
+def _ago(seconds: int) -> str:
+    for divisor, unit in ((_DAY, "day"), (3600, "hour"), (60, "minute")):
+        if seconds >= divisor:
+            count = seconds // divisor
+            return f"{count} {unit}{'s' if count != 1 else ''} ago"
+    return "just now"
+
+
+def _action_form(path: str, label: str, token_field: str, *, disabled: bool = False) -> str:
+    return (
+        f'<form method="post" action="{escape(path)}">{token_field}'
+        f'<button{" disabled" if disabled else ""}>{escape(label)}</button></form>'
+    )
+
+
+def _job_html(job: dict, now: int, token_field: str) -> str:
+    job_id = job["id"]
+    state = job["state"]
+    next_attempt = job["next_attempt_at"]
+    link = f'<a href="{escape(job["url"])}" rel="noreferrer">YouTube</a>'
+    if state == "done" and job["recipe_url"]:
+        link += f' · <a href="{escape(job["recipe_url"])}" rel="noreferrer">Recipe</a>'
+    when = "—"
+    if next_attempt is not None:
+        when = "Due now" if next_attempt <= now else datetime.fromtimestamp(next_attempt, UTC).strftime(
+            "%Y-%m-%d %H:%M UTC",
+        )
+    reason = f'<p>Reason: {escape(job["reason"])}</p>' if job["reason"] else ""
+    actions = ""
+    if state == "failed":
+        actions = _action_form(f"/jobs/{job_id}/retry", "Retry", token_field)
+    if state != "running":
+        actions += _action_form(f"/jobs/{job_id}/remove", "Remove", token_field)
+    return f"""<li>
+      <strong>{escape(state)}</strong> · {escape(job["video_id"])} · {link}
+      <p>Attempts: {escape(str(job["attempts"]))} · Next attempt: {escape(when)}</p>
+      {reason}<div class="actions">{actions}</div>
+    </li>"""
+
+
+def _inbox_html(store: InboxStore, fields: dict[str, list[str]]) -> str:
+    worker, jobs = store.snapshot()
+    now = int(store.clock())
+    token_field = f'<input type="hidden" name="csrf" value="{escape(_csrf_token(store.csrf_key, now))}">'
+    mealie = "reachable" if mealie_available(store.config.mealie_url) else "unreachable"
+    last_seen = worker["last_seen"]
+    if any(job["state"] == "running" for job in jobs) or (last_seen is not None and now - last_seen < 180):
+        pc = "online"
+    elif last_seen is not None:
+        pc = f"offline, last seen {_ago(now - last_seen)}"
+    else:
+        pc = "offline, never seen"
+    ollama = worker["ollama"] or "unknown"
+    problem = f'<p>Worker problem: {escape(worker["problem"])}</p>' if worker["problem"] else ""
+    paused = worker["paused"]
+    banner = "<p><strong>Paused</strong> — Resume to let the PC claim new jobs.</p>" if paused else ""
+    toggle = _action_form("/resume", "Resume", token_field) if paused else _action_form("/pause", "Pause", token_field)
+    run_now = _action_form("/run-now", "Run now", token_field, disabled=paused)
+    message = _MESSAGES.get(fields.get("m", [""])[0])
+    notice = f'<p role="status">{escape(message)}</p>' if message else ""
+    prefill = escape(fields.get("url", [""])[0])
+    rows = "".join(_job_html(job, now, token_field) for job in jobs[:_PAGE_LIMIT])
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin">
+<title>Recipe inbox</title>
+<style>
+body {{ font: 1rem/1.5 system-ui, sans-serif; max-width: 42rem; margin: auto;
+        padding: 1rem; overflow-wrap: anywhere; color-scheme: light dark; }}
+form, p {{ margin: .5rem 0; }}
+input[type=url] {{ width: 100%; box-sizing: border-box; margin: .25rem 0; }}
+input, button {{ font: inherit; min-height: 44px; padding: .35rem .7rem; }}
+.actions {{ display: flex; flex-wrap: wrap; gap: .5rem; }}
+ol {{ padding-left: 1.5rem; }} li {{ margin-bottom: 1rem; }}
+</style></head>
+<body><main>
+<h1>Recipe inbox</h1>
+{notice}
+<form method="post" action="/submit">
+  {token_field}
+  <label for="url">YouTube URL</label>
+  <input type="url" id="url" name="url" inputmode="url" value="{prefill}" autofocus required>
+  <button>Queue video</button>
+</form>
+<h2>Status</h2>
+<p>Mealie: {escape(mealie)} · PC: {escape(pc)} · Ollama: {escape(ollama)}</p>
+{problem}{banner}
+<div class="actions">{toggle}{run_now}</div>
+<h2>Jobs</h2>
+<p>Showing {escape(str(min(len(jobs), _PAGE_LIMIT)))} of {escape(str(len(jobs)))} jobs.</p>
+<ol>{rows}</ol>
+</main></body></html>"""
+
+
 class InboxServer(ThreadingHTTPServer):
     def __init__(self, config: Config, *, clock: Callable[[], float] = time) -> None:
         if len(config.token) < 32 or not _TOKEN.fullmatch(config.token):
@@ -375,16 +517,41 @@ class InboxHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         path = self._path()
-        if path in (_HEARTBEAT, _CLAIM) or _RESULT.fullmatch(path):
+        if path == "/":
+            fields = parse_qs(self.path.partition("?")[2], keep_blank_values=True)
+            try:
+                html = _inbox_html(self.server.store, fields)
+            except sqlite3.Error:
+                self._reply(503)
+                return
+            payload = html.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+                "frame-ancestors 'none'; base-uri 'none'",
+            )
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
+        elif path in (*_ACTIONS, _HEARTBEAT, _CLAIM) or _RESULT.fullmatch(path) or _JOB_ACTION.fullmatch(path):
             self._reply(405)
         else:
             self._reply(200 if path == "/healthz" else 404)
 
     def do_POST(self) -> None:
         path = self._path()
+        job_action = _JOB_ACTION.fullmatch(path)
+        if path in _ACTIONS or job_action:
+            self._post_form(path, job_action)
+            return
         match = _RESULT.fullmatch(path)
         if path not in (_HEARTBEAT, _CLAIM) and match is None:
-            self._reply(405 if path == "/healthz" else 404)
+            self._reply(405 if path in ("/", "/healthz") else 404)
             return
         authorization = self.headers.get_all("Authorization", [])
         if len(authorization) != 1 or not hmac.compare_digest(
@@ -413,23 +580,84 @@ class InboxHandler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             self._reply(503)
 
-    def _json_body(self) -> dict:
+    def _same_origin(self) -> bool:
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1 or not _HOST.fullmatch(hosts[0]):
+            return False
+        own = f"http://{hosts[0]}"  # This server only speaks HTTP; ignore forwarded headers.
+        origins = self.headers.get_all("Origin", [])
+        if origins:
+            return origins == [own]
+        referers = self.headers.get_all("Referer", [])
+        return len(referers) == 1 and (referers[0] == own or referers[0].startswith(f"{own}/"))
+
+    def _post_form(self, path: str, job_action: re.Match[str] | None) -> None:
+        store = self.server.store
+        try:
+            if not self._same_origin():
+                raise InboxError(403, "Invalid form origin.", flag="forbidden")
+            raw = self._read_body("application/x-www-form-urlencoded")
+            form = parse_qs(raw.decode("utf-8"), keep_blank_values=True, errors="strict", max_num_fields=2)
+            tokens = form.get("csrf", [])
+            if len(tokens) != 1 or not _valid_csrf(tokens[0], store.csrf_key, int(store.clock())):
+                raise InboxError(403, "Invalid form token.", flag="forbidden")
+            if path == "/submit":
+                urls = form.get("url", [])
+                if len(urls) != 1:
+                    flag = "invalid"
+                else:
+                    store.submit(urls[0])
+                    flag = "queued"
+            elif path in ("/pause", "/resume"):
+                store.set_paused(path == "/pause")
+                flag = "paused" if path == "/pause" else "resumed"
+            elif path == "/run-now":
+                store.run_now()
+                flag = "run-now"
+            elif job_action[2] == "retry":
+                store.retry(int(job_action[1]))
+                flag = "retried"
+            else:
+                store.remove(int(job_action[1]))
+                flag = "removed"
+        except InboxError as error:
+            flag = error.flag or {404: "missing", 409: "conflict", 413: "too-large"}.get(error.status, "bad-form")
+        except SourceError:
+            flag = "invalid"
+        except (ValueError, OverflowError):
+            flag = "bad-form"
+        except sqlite3.Error:
+            flag = "unavailable"
+        self.send_response(303)
+        self.send_header("Location", f"/?m={flag}")
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def _read_body(self, media_type: str) -> bytes:
         lengths = self.headers.get_all("Content-Length", [])
         if "Transfer-Encoding" in self.headers or len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
             raise InboxError(400, "Expected one Content-Length and no Transfer-Encoding.")
         length = lengths[0].lstrip("0") or "0"
         if len(length) > 4 or int(length) > _BODY_LIMIT:
             raise InboxError(413, "Request body too large.")
-        if self.headers.get_content_type() != "application/json":
-            raise InboxError(415, "Expected application/json.")
+        if self.headers.get_content_type() != media_type:
+            raise InboxError(415, "Unexpected media type.")
         try:
             raw = self.rfile.read(int(length))
-            body = json.loads(raw.decode("utf-8"))
         except TimeoutError:
             raise InboxError(408, "Request body timed out.") from None
+        if len(raw) != int(length):
+            raise InboxError(400, "Incomplete request body.")
+        return raw
+
+    def _json_body(self) -> dict:
+        raw = self._read_body("application/json")
+        try:
+            body = json.loads(raw.decode("utf-8"))
         except (ValueError, RecursionError):
             raise InboxError(400, "Invalid JSON.") from None
-        if len(raw) != int(length) or not isinstance(body, dict):
+        if not isinstance(body, dict):
             raise InboxError(400, "Expected a complete JSON object.")
         return body
 
@@ -444,7 +672,8 @@ class InboxHandler(BaseHTTPRequestHandler):
             self.send_header("WWW-Authenticate", "Bearer")
         if status == 405:
             path = self._path() if hasattr(self, "path") else ""
-            self.send_header("Allow", "POST" if path in (_HEARTBEAT, _CLAIM) or _RESULT.fullmatch(path) else "GET")
+            post_only = path in (*_ACTIONS, _HEARTBEAT, _CLAIM) or _RESULT.fullmatch(path) or _JOB_ACTION.fullmatch(path)
+            self.send_header("Allow", "POST" if post_only else "GET")
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         if payload:
@@ -457,7 +686,10 @@ class InboxHandler(BaseHTTPRequestHandler):
     def log_request(self, code="-", size="-"):
         method = self.command if self.command in ("GET", "POST", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS") else "-"
         path = self._path() if hasattr(self, "path") else ""
-        if path not in ("/", "/healthz", _HEARTBEAT, _CLAIM) and not _RESULT.fullmatch(path):
+        if (
+            path not in ("/", "/healthz", *_ACTIONS, _HEARTBEAT, _CLAIM)
+            and not _RESULT.fullmatch(path) and not _JOB_ACTION.fullmatch(path)
+        ):
             path = "-"
         _LOG.info("%s %s %s", method, path, code)
 
