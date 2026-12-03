@@ -21,6 +21,7 @@ from datetime import timedelta
 from importlib.metadata import version
 from pathlib import Path
 from time import monotonic
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import ValidationError
@@ -419,6 +420,9 @@ def _import(input_url: str, *, keep_artifacts: bool, force: bool = False) -> _Im
     previous_handler = signal.signal(signal.SIGTERM, _terminate)
     try:
         with _Progress() as progress:
+            explicit_short = False
+            with contextlib.suppress(ValueError):  # canonicalise_url reports malformed URLs below.
+                explicit_short = urlsplit(input_url).path.startswith("/shorts/")
             url = sources.canonicalise_url(input_url)
             video_id = url.rsplit("=", 1)[1]
             _LOG.info("Import started video_id=%s", video_id)
@@ -438,6 +442,7 @@ def _import(input_url: str, *, keep_artifacts: bool, force: bool = False) -> _Im
                 try:
                     recipe_url = _publish_import(
                         url, video_id, config, work, keep_artifacts=keep_artifacts, progress=progress,
+                        explicit_short=explicit_short,
                     )
                 finally:
                     usage.sample()  # before cleanup removes the files
@@ -871,6 +876,7 @@ def _display(text: str, config: Config | None) -> str:
 
 def _publish_import(
     url: str, video_id: str, config: Config, work: WorkDir, *, keep_artifacts: bool, progress: _Progress,
+    explicit_short: bool,
 ) -> str:
     limits = sources.Limits(
         max_duration_seconds=config.max_video_minutes * 60, max_download_bytes=config.max_download_mb * 2**20,
@@ -880,6 +886,12 @@ def _publish_import(
     estimate = _check_temp_disk(metadata, config, work.path)
     progress.stage(2, f"Downloading the video (about {estimate / 2**20:.0f} MiB)")
     video = sources.download_video(url, work.path, limits=limits)
+    progress.stage(3, "Getting the transcript")
+    description = _metadata_text(metadata, "description")
+    creator_comments = ()
+    if explicit_short or not (description or "").strip():
+        progress.note("reading the creator's comments")
+        creator_comments = sources.fetch_creator_comments(metadata)
     primary, captions, notices = _transcripts(
         url, metadata, video, config, work.path, keep_artifacts=keep_artifacts, progress=progress,
     )
@@ -892,8 +904,8 @@ def _publish_import(
     )
     result = synthesis.synthesize(
         transcript=primary, captions=captions, title=_metadata_text(metadata, "title"),
-        description=_metadata_text(metadata, "description"), frames=frames, ollama_url=config.ollama_url,
-        model=config.ollama_model, progress=progress.note,
+        description=description, frames=frames, ollama_url=config.ollama_url,
+        model=config.ollama_model, progress=progress.note, creator_comments=creator_comments,
     )
     draft = result.draft
     if warnings := [warning for warning in (primary.language_warning, *notices, *result.caption_warnings) if warning]:
@@ -904,6 +916,7 @@ def _publish_import(
         provenance=recipe.Provenance(
             transcript=primary.provenance if primary.segments else "none",
             transcriptLanguage=primary.language if primary.segments else None,
+            creatorComments=result.creator_comments,
         ),
         duration_seconds=metadata["duration"],
         marker_seconds=result.marker_seconds,
@@ -981,7 +994,6 @@ def _transcripts(
     Whisper failure, the import fails. When Whisper hears no speech but the captions have some, Whisper's result stands
     and the warning says so.
     """
-    progress.stage(3, "Getting the transcript")
     track = transcript.select_caption_track(metadata)
     subtitles_failed = None  # why the manual subtitles could not be used
     if track is not None and track.provenance == "manual-subtitles":

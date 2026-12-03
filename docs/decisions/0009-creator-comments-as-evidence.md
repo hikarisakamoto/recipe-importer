@@ -1,6 +1,6 @@
 # 0009 — Creator comments as recipe evidence
 
-- Status: Proposed
+- Status: Accepted (owner decision, 2026-12-02)
 - Date: 2026-12-02
 - Tasks: recipe-822.2 (research), recipe-822.3 (implementation after owner approval)
 
@@ -18,7 +18,11 @@ extra lookup separately from media retrieval. yt-dlp returns ordinary viewers' r
 metadata unless the caller limits and filters the result. Even uploader-authored text can contain
 ads, errors or prompt injection.
 
-## Decision (proposed)
+## Decision
+
+The owner approved both the lookup gate (explicit `/shorts/` links or a blank
+description) and the evidence limit (up to two uploader-authored top-level
+comments, pinned first, capped at about 1,500 estimated tokens).
 
 ### When to fetch and what to keep
 
@@ -87,7 +91,7 @@ ads, errors or prompt injection.
   failed yt-dlp, malformed JSON and missing required fields as no usable comments. A normal
   empty result or no eligible author is silent. A media-format warning is expected in the
   metadata-only profile and is not a comment failure. The import proceeds with its existing
-  evidence. Set a short wall-clock timeout (proposed 15 s) and no extractor retries or cap
+  evidence. Set a 15 s wall-clock timeout and no extractor retries or cap
   escalation. Do not refetch within one import (including prompt fallback) or on publish
   retry. Hold the filtered result in memory for that attempt only; a fresh import may try
   again. No persistent comment cache: pinning, edits and deletions can change between imports.
@@ -116,10 +120,9 @@ ads, errors or prompt injection.
 ## Consequences
 
 - The importer can use comment-only recipes without new dependencies, a new model or a larger
-  context. The panel measured evidence retrieval; it did not measure the draft accuracy
-  improvement after providing comments.
+  context. The [synthesis replay](../FINDINGS.md#creator-comments-in-synthesis-2026-12-03-recipe-8223)
+  measures the change in the Fettuccine draft after providing its creator comment.
 - A shallow top-sorted search misses uploader comments ranked below the cap. Gating by URL
-  form and blank description also leaves gaps. The owner should approve the lookup gate,
-  requested depth and text limits before `recipe-822.3` starts.
+  form and blank description also leaves gaps.
 - yt-dlp comment extraction can change independently of media extraction. Expect optional
   misses and keep normal imports working if YouTube changes the comments response.

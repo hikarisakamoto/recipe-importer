@@ -22,6 +22,8 @@ from pathlib import Path
 from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
+from .prompt_budget import estimated_tokens
+
 # Plain HTTPS only: yt-dlp then fetches exactly the format URL _check_limits checked, never fragments or playlists.
 VIDEO_FORMAT = (
     "bv*[height<=480][vcodec^=avc1][protocol=https]+ba[ext=m4a][protocol=https]"
@@ -33,6 +35,10 @@ _BASE_ARGS = ["yt-dlp", "--ignore-config", "--js-runtimes", "node"]
 _ID = re.compile(r"[A-Za-z0-9_-]{11}")
 _THUMBNAIL_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 _LOG = logging.getLogger(__name__)
+_COMMENTS_TIMEOUT = 15
+_COMMENTS_FETCH_LIMIT = 5
+_COMMENTS_MAX_CHARS = 3000
+_COMMENTS_MAX_TOKENS = 1500
 
 
 class SourceError(Exception):
@@ -45,6 +51,15 @@ class Limits:
 
     max_duration_seconds: int = MAX_DURATION_SECONDS
     max_download_bytes: int = MAX_DOWNLOAD_BYTES
+
+
+@dataclass(frozen=True)
+class CreatorComment:
+    """Only the evidence allowed to leave the anonymous comment lookup."""
+
+    text: str
+    pinned: bool
+    excerpted: bool
 
 
 def canonicalise_url(url: str) -> str:
@@ -211,6 +226,80 @@ def fetch_metadata(url: str, work_dir: Path, *, limits: Limits = Limits()) -> di
             "-f", VIDEO_FORMAT, "-o", template, "--", video_id,
         ], cwd=info_path.parent, timeout=180, step="metadata")
     return _read_metadata(info_path, video_id, limits)
+
+
+def fetch_creator_comments(metadata: dict) -> tuple[CreatorComment, ...]:
+    """Look up optional comments using only the video ID and channel ID from validated metadata."""
+    video_id = metadata["id"]
+    try:
+        result = subprocess.run(
+            _BASE_ARGS + [
+                "--no-cache-dir", "--no-plugin-dirs", "--no-playlist", "--skip-download", "--socket-timeout", "8",
+                "--extractor-retries", "0", "--retries", "0", "--ignore-no-formats-error",
+                "--write-comments", "--extractor-args",
+                f"youtube:max_comments={_COMMENTS_FETCH_LIMIT},all,0,0,1;comment_sort=top;"
+                "player_client=web;player_skip=configs,js,webpage",
+                "-J", "--", video_id,
+            ],
+            check=True, capture_output=True, timeout=_COMMENTS_TIMEOUT,
+        )
+        info = json.loads(result.stdout)
+        if not isinstance(info, dict) or info.get("id") != video_id or not isinstance(info.get("comments"), list):
+            raise ValueError
+        return _creator_comments(info["comments"], metadata.get("channel_id"))
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+        # Neither stdout nor stderr (including any exception that carries them) is safe to log.
+        _LOG.warning("Creator comments unavailable; continuing without them.")
+        return ()
+
+
+def _creator_comments(rows: list, channel_id: str | None) -> tuple[CreatorComment, ...]:
+    eligible = []
+    for row in rows[:_COMMENTS_FETCH_LIMIT]:
+        if not isinstance(row, dict) or row.get("parent") != "root" or row.get("author_is_uploader") is not True:
+            continue
+        author_id, text = row.get("author_id"), row.get("text")
+        if (channel_id and author_id and author_id != channel_id) or not isinstance(text, str) or not text.strip():
+            continue
+        text.encode("utf-8")  # JSON can decode an isolated surrogate; reject it before constructing prompts.
+        eligible.append((row.get("is_pinned") is True, text.strip()))
+
+    kept = []
+    seen = set()
+    chars_left, tokens_left = _COMMENTS_MAX_CHARS, _COMMENTS_MAX_TOKENS
+    for pinned, text in sorted(eligible, key=lambda item: item[0], reverse=True):
+        if text in seen:
+            continue
+        clipped = _clip_comment(text, chars_left, tokens_left)
+        if not clipped or clipped in seen:
+            continue
+        kept.append(CreatorComment(clipped, pinned, clipped != text))
+        seen.update((text, clipped))
+        chars_left -= len(clipped)
+        tokens_left -= estimated_tokens(clipped)
+        if len(kept) == 2 or not (chars_left and tokens_left):
+            break
+    return tuple(kept)
+
+
+def _clip_comment(text: str, chars: int, tokens: int) -> str:
+    low, high = 0, min(len(text), chars)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if estimated_tokens(text[:middle]) <= tokens:
+            low = middle
+        else:
+            high = middle - 1
+    prefix = text[:low]
+    if low == len(text):
+        return text
+    if "\n" in prefix and text[low] != "\n":
+        prefix = prefix.rsplit("\n", 1)[0]
+    elif prefix and not (prefix[-1].isspace() or text[low].isspace()):
+        words = prefix.rsplit(None, 1)
+        if len(words) == 2:
+            prefix = words[0]
+    return prefix.rstrip()
 
 
 def caption_metadata(metadata: dict) -> tuple[dict[str, list[dict]], dict[str, list[dict]]]:

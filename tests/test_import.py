@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import signal
+import subprocess
 import sys
 import threading
 from dataclasses import replace
@@ -1386,6 +1387,81 @@ def test_plain_import_progress(with_progress, capsys, state_home, mode):
     assert all(line not in log for line in expected if line == CHECK or line.startswith("["))
     if mode == "force":
         stages.find_existing.assert_not_called()
+
+
+@pytest.mark.parametrize(("path", "description", "lookup"), [
+    (f"https://m.youtube.com/shorts/{VIDEO_ID}?feature=share", "Ingredients", True),
+    (f"https://youtube.com/watch?v={VIDEO_ID}", " \n", True),
+    (f"https://youtube.com/live/{VIDEO_ID}", None, True),
+    (INPUT_URL, "Ingredients", False),
+    (f"https://youtube.com/watch?v={VIDEO_ID}#/shorts/{VIDEO_ID}", "Ingredients", False),
+])
+def test_creator_comment_lookup_gating_and_progress(with_progress, monkeypatch, capsys, path, description, lookup):
+    with_progress.fetch_metadata.return_value["description"] = description
+    fetch = Mock(return_value=())
+    monkeypatch.setattr(sources, "fetch_creator_comments", fetch)
+    assert cli.main(["import", path]) == 0
+    assert fetch.call_count == int(lookup)
+    assert (f"{TRANSCRIPT}: reading the creator's comments" in capsys.readouterr().err) == lookup
+    assert with_progress.download_video.call_args.args[0] == CANONICAL_URL
+
+
+@pytest.mark.parametrize("stage", ["fetch_metadata", "download_video"])
+def test_creator_comment_lookup_waits_for_required_retrieval(pipeline, monkeypatch, stage):
+    fetch = Mock()
+    monkeypatch.setattr(sources, "fetch_creator_comments", fetch)
+    getattr(pipeline, stage).side_effect = sources.SourceError("Required video retrieval failed.")
+    assert cli.main(["import", f"https://youtube.com/shorts/{VIDEO_ID}"]) == 1
+    fetch.assert_not_called()
+    pipeline.synthesize.assert_not_called()
+
+
+@pytest.mark.parametrize("lookup_succeeds", [True, False])
+def test_creator_comment_privacy_and_provenance_on_publish_retry(
+    with_progress, config, monkeypatch, capsys, state_home, lookup_succeeds,
+):
+    viewer_text = "viewer-private-text"
+    viewer_handle = "@viewer-private-handle"
+    comment = "creator-private-excerpt"
+    payload = json.dumps({"id": VIDEO_ID, "comments": [
+        {"parent": "root", "author_is_uploader": False, "is_pinned": True, "text": viewer_text, "author": viewer_handle},
+        {"parent": "root", "author_is_uploader": True, "is_pinned": True, "text": comment + "\n" + "あ" * 2000},
+    ]}).encode()
+    run = Mock()
+    monkeypatch.setattr(sources.subprocess, "run", run)
+    if lookup_succeeds:
+        run.return_value = subprocess.CompletedProcess([], 0, stdout=payload, stderr=viewer_handle.encode())
+        provenance = recipe.CreatorCommentProvenance(count=1, pinned=1, excerpted=True)
+        with_progress.synthesize.return_value = replace(
+            with_progress.synthesize.return_value,
+            creator_comments=provenance, sent_evidence=(*SENT_EVIDENCE, comment),
+        )
+    else:
+        run.side_effect = subprocess.CalledProcessError(1, "yt-dlp", output=payload, stderr=viewer_handle.encode())
+        provenance = None
+
+    publish = with_progress.publish.side_effect
+    with_progress.publish.side_effect = mealie.MealieError("Mealie is unavailable.")
+    assert cli.main(["import", f"https://youtube.com/shorts/{VIDEO_ID}", "--keep-artifacts"]) == 1
+    (directory,) = config.work_root.glob("import-*")
+    saved = directory / "recipe.json"
+    assert with_progress.synthesize.call_args.kwargs["creator_comments"] == (
+        (sources.CreatorComment(comment, True, True),) if lookup_succeeds else ()
+    )
+    assert recipe.Recipe.model_validate_json(saved.read_bytes()).provenance.creator_comments == provenance
+
+    with_progress.publish.side_effect = publish
+    assert cli.main(["publish", str(saved), "--keep-artifacts"]) == 0
+    notes = str(mealie._notes(with_progress.publish.call_args.args[0]))
+    assert ("Creator comments supplied: 1 (1 pinned; excerpted)" in notes) == lookup_succeeds
+    run.assert_called_once()
+    with_progress.synthesize.assert_called_once()
+    output = capsys.readouterr()
+    log = (state_home / "recipe" / "importer.log").read_text()
+    artifacts = b"".join(path.read_bytes() for path in directory.rglob("*") if path.is_file()).decode(errors="replace")
+    assert ("Creator comments unavailable" in log) != lookup_succeeds
+    for private in (viewer_text, viewer_handle, comment):
+        assert private not in output.out + output.err + notes + log + artifacts
 
 
 @pytest.mark.parametrize(("cover", "steps", "uploads"), [

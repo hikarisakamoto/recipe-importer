@@ -2178,7 +2178,7 @@ substitution evidence is appended to the existing `recipe-d81.7` and `recipe-d81
 **Result:** Four requests and a median of 1.67 s per video recovered the known
 comment-only recipe with the cheapest tested profile. The fettuccine recipe and
 a links-only V1 comment were the only uploader comments returned at any depth.
-PT1's pin was not uploader-authored. See [proposed ADR 0009](decisions/0009-creator-comments-as-evidence.md).
+PT1's pin was not uploader-authored. See [ADR 0009](decisions/0009-creator-comments-as-evidence.md).
 
 ### Method and cost
 
@@ -2268,8 +2268,8 @@ wall-time differences between caps on the same page do not establish a speed ran
   can produce `comments: null`; an unavailable or interrupted extraction may
   also leave the field absent or fail the command. Do not retry through access
   gates, diagnose those outcomes as empty recipe evidence rather than a failed
-  import, or forward raw diagnostics. These cases are proposed mocked tests, not
-  measured results.
+  import, or forward raw diagnostics. Failure handling was verified with mocks;
+  these cases were not observed in the live probe.
 
 ## Recipe reply cap and single-recipe headroom (2026-12-02–03, recipe-i8j.62)
 
@@ -2375,3 +2375,67 @@ count already returned with the capped reply; if the evidence changes, use the A
 probe when needed. A prompt larger than the retry budget cannot simply be resubmitted with the higher
 reserve. Frame and caption checks can retain their current budgets. Any budget policy change would
 need owner approval and corresponding ADR updates.
+
+## Creator comments in synthesis (2026-12-03, recipe-822.3)
+
+Ran the eight scored Shorts and the seven long videos through the same importer
+stages for metadata, media, transcripts and frames. For each video, the no-comment
+control and candidate used the same saved inputs and the same frame observations;
+both ran real recipe synthesis, caption cross-checking where applicable, and
+validation. Used `gemma4:12b` on the `local-ai` Ollama 0.40.18 Vulkan service
+with the shared GPU lock and the existing 32,768-token context and 4,096-token
+reply reserve. The six remaining long comparisons were restarted on the saved
+inputs after the Ollama service went offline. No recipes were published.
+
+The explicit Shorts URLs triggered eight lookups; only Fettuccine supplied an
+eligible uploader comment. Each long video had a nonblank description and a
+non-Shorts URL, so none triggered a lookup. This includes V1, whose uploader pin
+in the earlier probe was promotional. The comparison scores changes against
+the fresh controls; the earlier panel used separate observations.
+
+| Short | Control ingredients / steps | Candidate ingredients / steps | Uploader comments supplied |
+|---|---:|---:|---:|
+| Soup | 24 / 21 | 24 / 21 | 0 |
+| Stir-fry | 12 / 5 | 12 / 5 | 0 |
+| Chickpea curry | 21 / 6 | 21 / 6 | 0 |
+| Curau | 6 / 6 | 6 / 6 | 0 |
+| Egg | 4 / 4 | 4 / 4 | 0 |
+| Strawberry | 4 / 1 | 4 / 1 | 0 |
+| Pastry | 2 / 3 | 2 / 3 | 0 |
+| Fettuccine | 8 / 3 | 17 / 8 | 1 pinned, complete |
+
+Fettuccine recovered all eight numbered actions in the correct order, including
+searing and resting the chicken, browning the butter, and cooking the pasta in
+milk and stock. It recorded 16 measured ingredient rows where the control had
+none. The candidate separated butter used for searing from butter used for the
+sauce and left the optional lemon unmeasured. There were no transcript links in
+either draft; the candidate kept one image timestamp from the sent frames and
+used no numbers from the comment as timestamps. The recipe prompt increased
+from 1,562 to 2,228 tokens as counted by Ollama, including the complete
+2,029-character comment and its prompt wrapper.
+
+Ten measured rows still carry quantity-evidence warnings. The comment formats
+several ingredient lines as a hyphen followed immediately by the amount, which
+the validator reads as a negative number. The draft's quantities remain
+positive; the warnings include both affected list entries and the portion of
+butter taken from the method. A verbatim-quote prompt trial did not resolve the
+warnings and combined the separate butter uses, so it was discarded. This
+validator ambiguity is tracked in `recipe-822.9`.
+
+| Long video | Control ingredients / steps | Candidate ingredients / steps |
+|---|---:|---:|
+| V1 | 20 / 20 | 20 / 20 |
+| V2 | 15 / 10 | 15 / 10 |
+| V3 | 10 / 5 | 10 / 5 |
+| PT1 | 10 / 14 | 10 / 14 |
+| PT2 | 16 / 15 | 16 / 15 |
+| PT3 | 8 / 8 | 8 / 8 |
+| PT4 | 12 / 15 | 12 / 15 |
+
+All 14 comparisons without comments had identical recipe requests and identical
+validated recipes, including ingredient rows, steps, timestamps and warnings.
+
+The mocked suite passed all 1,308 tests on Python 3.14 and the supported minimum,
+Python 3.12. Direct comparison with the pre-change code also confirmed identical
+requests in no-comment runs with narration, captions and frames; frames alone;
+and narration alone.

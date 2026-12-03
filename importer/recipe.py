@@ -106,11 +106,26 @@ class Source(_Contract):
         return self
 
 
+class CreatorCommentProvenance(_Contract):
+    """Counts for the comment evidence sent to the model, with no text or identifiers."""
+
+    count: Annotated[int, Field(ge=1, le=2)]
+    pinned: Annotated[int, Field(ge=0)]
+    excerpted: bool
+
+    @model_validator(mode="after")
+    def _pinned_within_count(self) -> Self:
+        if self.pinned > self.count:
+            raise ValueError("pinned comments cannot exceed the supplied count")
+        return self
+
+
 class Provenance(_Contract):
-    """Where the transcript came from (docs/decisions/0005-transcript-sources-and-asr-engine.md)."""
+    """Where the transcript came from and whether comment evidence was supplied."""
 
     transcript: Literal["manual-subtitles", "whisper", "asr-captions", "none"]
     transcript_language: str | None  # language code of the transcript, e.g. "ja"
+    creator_comments: CreatorCommentProvenance | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Recipe(RecipeDraft):

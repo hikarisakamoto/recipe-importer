@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 from importer import sources
+from importer.prompt_budget import estimated_tokens
 
 ID = "-TestVid_01"
 URL = f"https://www.youtube.com/watch?v={ID}"
@@ -90,6 +91,98 @@ def test_metadata_exact_args_and_reuse(tmp_path, metadata, run):
                 "-o", f"{ID}.%(ext)s", "--", ID],
         cwd=work_dir, check=True, capture_output=True, text=True, timeout=180,
     )
+
+
+def _comment(text, **changes):
+    return {"text": text, "parent": "root", "author_is_uploader": True} | changes
+
+
+def _comment_response(*comments, video_id=ID, stderr=b""):
+    return subprocess.CompletedProcess(
+        [], 0, stdout=json.dumps({"id": video_id, "comments": comments}).encode(), stderr=stderr,
+    )
+
+
+def test_creator_comments_query_and_privacy(run, metadata, tmp_path, monkeypatch, caplog):
+    monkeypatch.chdir(tmp_path)
+    metadata.update(channel_id="UC-real", uploader_id="@creator")
+    run.return_value = _comment_response(
+        _comment("viewer-secret", author_is_uploader=False, author="@creator", is_pinned=True),
+        _comment("2 cloves garlic", author_id="UC-real"),
+        _comment("reply-secret", parent="some-parent"),
+        _comment("other-channel-secret", author_id="@creator", is_pinned=True),
+        _comment("1 tsp salt", is_pinned=True),
+        stderr=b"normal no-format warning and viewer-secret",
+    )
+    comments = sources.fetch_creator_comments(metadata)
+    assert comments == (
+        sources.CreatorComment("1 tsp salt", True, False),
+        sources.CreatorComment("2 cloves garlic", False, False),
+    )
+    run.assert_called_once_with(
+        BASE + ["--no-cache-dir", "--no-plugin-dirs", "--no-playlist", "--skip-download", "--socket-timeout", "8",
+                "--extractor-retries", "0", "--retries", "0", "--ignore-no-formats-error", "--write-comments",
+                "--extractor-args",
+                "youtube:max_comments=5,all,0,0,1;comment_sort=top;player_client=web;player_skip=configs,js,webpage",
+                "-J", "--", ID],
+        capture_output=True, check=True, timeout=15,
+    )
+    assert list(tmp_path.iterdir()) == []
+    assert not caplog.records
+
+
+def test_creator_comments_preserve_top_order_and_skip_duplicates(run, metadata):
+    run.return_value = _comment_response(
+        _comment("not proven", author_is_uploader=1),
+        _comment("   ", is_pinned=True),
+        _comment("olive oil", is_pinned=True),
+        _comment("  olive oil \n", is_pinned=True),
+        _comment("butter", is_pinned=True),
+    )
+    assert sources.fetch_creator_comments(metadata) == (
+        sources.CreatorComment("olive oil", True, False), sources.CreatorComment("butter", True, False),
+    )
+
+
+@pytest.mark.parametrize(("first", "second", "expected"), [
+    ("a" * 2900, "red onion\n" + "butter " * 20, "red onion"),
+    ("あ" * 1496, "salt pepper butter", "salt pepper"),
+    ("line one\n" + "あ" * 1500, "2 tbsp cream", "2 tbsp cream"),
+])
+def test_creator_comments_apply_combined_character_and_token_caps(run, metadata, first, second, expected):
+    run.return_value = _comment_response(_comment(first), _comment(second))
+    comments = sources.fetch_creator_comments(metadata)
+    assert comments[1].text == expected
+    assert comments[1].excerpted == (second != expected)
+    assert comments[0].excerpted == (first.startswith("line"))
+    assert sum(len(c.text) for c in comments) <= 3000
+    assert sum(estimated_tokens(c.text) for c in comments) <= 1500
+
+
+@pytest.mark.parametrize("failure", [
+    FileNotFoundError("viewer-secret"),
+    subprocess.TimeoutExpired("yt-dlp", 15, output=b"viewer-secret"),
+    subprocess.CalledProcessError(1, "yt-dlp", stderr=b"429 viewer-secret"),
+    subprocess.CompletedProcess([], 0, stdout=b"malformed viewer-secret"),
+    subprocess.CompletedProcess([], 0, stdout=b'{"id":"-TestVid_01"}'),
+    subprocess.CompletedProcess([], 0, stdout=b'{"id":"-TestVid_01","comments":null}', stderr=b"disabled viewer-secret"),
+    _comment_response(_comment("viewer-secret"), video_id="other-video"),
+])
+def test_creator_comments_fail_open_with_one_sanitized_warning(run, metadata, caplog, failure):
+    if isinstance(failure, Exception):
+        run.side_effect = failure
+    else:
+        run.return_value = failure
+    assert sources.fetch_creator_comments(metadata) == ()
+    assert caplog.messages == ["Creator comments unavailable; continuing without them."]
+    assert run.call_count == 1
+
+
+@pytest.mark.parametrize("rows", [(), ({"parent": "root", "author": "@creator", "text": "No flag"},)])
+def test_empty_or_ineligible_creator_comments_are_silent(run, metadata, caplog, rows):
+    run.return_value = _comment_response(*rows)
+    assert sources.fetch_creator_comments(metadata) == ()
+    assert not caplog.records
 
 
 @pytest.mark.parametrize("key,flag", [("en", "--write-subs"), ("en-orig", "--write-auto-subs")])

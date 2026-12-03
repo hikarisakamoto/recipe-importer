@@ -660,6 +660,9 @@ def _notes(recipe: Recipe) -> list[dict[str, str]]:
         transcript += f" ({provenance.transcript_language})"
     lines = [f"Channel: {source.channel}"] if source.channel else []
     lines += [f"Video: {source.url}", f"Transcript: {transcript}"]
+    if comments := provenance.creator_comments:
+        excerpt = "; excerpted" if comments.excerpted else ""
+        lines.append(f"Creator comments supplied: {comments.count} ({comments.pinned} pinned{excerpt})")
     notes = [{"title": SOURCE_NOTE, "text": "\n".join(f"- {line}" for line in lines)}]
     if recipe.warnings:
         notes.append({"title": WARNINGS_NOTE, "text": "\n".join(f"- {warning}" for warning in recipe.warnings)})

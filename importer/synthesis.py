@@ -5,15 +5,15 @@ and prompt budget checks from ADR 0007:
 
 1. Frames are analysed in batches of ``FRAME_BATCH_SIZE``; each frame is its own message labelled
    ``Frame at t=<s>s``. The reply is one ``FrameObservation`` per frame.
-2. One request combines the video title and description, the transcript (markers in whole seconds, ``[188s] text``)
-   and the observations of the recipe frames into a ``RecipeDraft``.
+2. One request combines the video title and description, optional creator comments, the transcript (markers in
+   whole seconds, ``[188s] text``) and the observations of the recipe frames into a ``RecipeDraft``.
 3. Only with the matching original automatic captions (ADR 0005): one more request compares the draft's ingredients
    with the transcript and the captions and lists contradictions. Code keeps those that name a draft ingredient,
    really differ and quote, briefly, words that were sent, as warnings. The captions never reach the recipe request,
    so they cannot change the draft (measured in docs/FINDINGS.md §7: as evidence there they did). The check is
    optional: when its request fails or its reply is unusable, only the check is lost.
 
-Everything that comes from the video (title, description, transcript, captions, text inside frames and the
+Everything that comes from the video (title, description, comments, transcript, captions, text inside frames and the
 observations derived from frames) is untrusted, and so is the draft written from it. It is sent only inside data
 blocks whose boundary id is a hash of their content, so the data cannot close its own block; the instructions live in
 the system prompts in ``importer/prompts/``. The one exception, the transcript and caption languages in the trusted
@@ -50,9 +50,12 @@ from pydantic.alias_generators import to_camel
 
 from . import gpu
 from .media import Frame
+from .prompt_budget import estimated_tokens as _estimated_tokens
 from .recipe import (
-    WORD, Ingredient, NonNegInt, RecipeDraft, comparable as _comparable, grammar_safe_json_schema, number_readings,
+    WORD, CreatorCommentProvenance, Ingredient, NonNegInt, RecipeDraft, comparable as _comparable,
+    grammar_safe_json_schema, number_readings,
 )
+from .sources import CreatorComment
 from .transcript import Transcript
 
 FRAME_BATCH_SIZE = 6
@@ -151,9 +154,10 @@ class SynthesisResult:
     frame_seconds: tuple[int, ...]  # labels of the frames that were sent, in order
     non_recipe_frame_seconds: tuple[int, ...]  # frames classified as non-recipe; left out of the synthesis request
     observations: tuple[FrameObservation, ...]  # one per frame sent, in the same order
-    # The recipe request's evidence as sent: title, description, transcript lines without markers, recipe frames.
+    # The recipe request's evidence as sent: title, description, comments, transcript and recipe frames.
     sent_evidence: tuple[str, ...]
     caption_warnings: tuple[str, ...] = ()  # transcript/caption contradictions about draft ingredients (stage 3)
+    creator_comments: CreatorCommentProvenance | None = None
 
 
 def synthesize(
@@ -165,6 +169,7 @@ def synthesize(
     ollama_url: str,
     model: str,
     captions: Transcript | None = None,
+    creator_comments: Sequence[CreatorComment] = (),
     transport: httpx.BaseTransport | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> SynthesisResult:
@@ -175,6 +180,7 @@ def synthesize(
     ``captions`` are the matching original automatic captions (ADR 0005), used only by the stage-3 check. They are
     optional evidence: lines that do not fit its input budget are cut from the end, and a failed check request or an
     unusable check reply only loses the check. ``transport`` replaces the network in tests.
+    ``creator_comments`` are filtered excerpts for the recipe request; core evidence takes priority if they do not fit.
     ``progress`` reports GPU contention, frame batches and writing updates.
     """
     frame_seconds = tuple(frame.timestamp_seconds for frame in frames)
@@ -185,22 +191,32 @@ def synthesize(
     caption_lines = _caption_lines(captions) if captions is not None and transcript_lines else ()
     frame_prompt = _prompt(FRAME_PROMPT)
     # Keep transcript-specific timing instructions out of frame-only synthesis.
-    recipe_prompt, step_rules = _prompt(RECIPE_PROMPT).split("\n\nStep rules:\n")
+    recipe_prompt, comment_rules = _prompt(RECIPE_PROMPT).split("\n\nCreator comment rules:\n")
+    recipe_prompt, step_rules = recipe_prompt.split("\n\nStep rules:\n")
     narrated_steps, silent_steps = step_rules.splitlines()
     recipe_prompt = recipe_prompt.replace("{step_rules}", narrated_steps if transcript_lines else silent_steps)
     check_prompt = _prompt(CAPTION_CHECK_PROMPT) if caption_lines else ""
 
     def recipe_messages(ollama: _Ollama, observations: Sequence[FrameObservation]) -> list[dict[str, Any]]:
         """Fit the recipe request, keeping fine transcript markers when possible (ADR 0007)."""
-        nonlocal transcript_lines, marker_seconds, merged
+        nonlocal transcript_lines, marker_seconds, merged, creator_comments
 
         def build() -> list[dict[str, Any]]:
-            evidence = _evidence(title, description, transcript, transcript_lines, observations, bool(frames))
-            return [{"role": "system", "content": recipe_prompt}, {"role": "user", "content": evidence}]
+            evidence = _evidence(
+                title, description, transcript, transcript_lines, observations, bool(frames), creator_comments,
+            )
+            # Keep the existing system message byte-for-byte when no comments are sent.
+            system = recipe_prompt + "\n\n" + comment_rules if creator_comments else recipe_prompt
+            return [{"role": "system", "content": system}, {"role": "user", "content": evidence}]
 
         messages = build()
         if _input_tokens(messages) <= INPUT_TOKEN_BUDGET or ollama.probe_fits(messages, RecipeDraft):
             return messages
+        if creator_comments:
+            creator_comments = ()
+            messages = build()
+            if _input_tokens(messages) <= INPUT_TOKEN_BUDGET or ollama.probe_fits(messages, RecipeDraft):
+                return messages
         if not merged and transcript_lines:
             transcript_lines, marker_seconds = _transcript_lines(transcript, MERGED_LINE_SECONDS)
             merged = True
@@ -233,7 +249,13 @@ def synthesize(
                     if progress is not None:
                         progress("drafting the recipe")
                     messages = recipe_messages(ollama, observations)
-                    draft = ollama.chat(messages, RecipeDraft, "recipe")
+                    try:
+                        draft = ollama.chat(messages, RecipeDraft, "recipe")
+                    except (_PromptTooLong, _ContextFull):
+                        if not creator_comments:
+                            raise
+                        creator_comments = ()
+                        draft = ollama.chat(recipe_messages(ollama, observations), RecipeDraft, "recipe")
                     caption_warnings = ()
                     if caption_lines and draft.ingredients:
                         if progress is not None:
@@ -256,10 +278,16 @@ def synthesize(
         non_recipe_frame_seconds=tuple(o.timestamp_seconds for o in observations if o.non_recipe),
         observations=tuple(observations),
         sent_evidence=tuple(text for text in (
-            (title or "").strip(), (description or "").strip(), _MARKER.sub("", transcript_lines),
+            (title or "").strip(), (description or "").strip(), *(comment.text for comment in creator_comments),
+            _MARKER.sub("", transcript_lines),
             _recipe_frame_lines(observations),
         ) if text),
         caption_warnings=caption_warnings,
+        creator_comments=CreatorCommentProvenance(
+            count=len(creator_comments),
+            pinned=sum(comment.pinned for comment in creator_comments),
+            excerpted=any(comment.excerpted for comment in creator_comments),
+        ) if creator_comments else None,
     )
 
 
@@ -283,7 +311,11 @@ def _prefer_clean_cover(draft: RecipeDraft, observations: Sequence[FrameObservat
 
 
 class _PromptTooLong(SynthesisError):
-    """Ollama explicitly rejected the prompt because it exceeds the context."""
+    """Ollama explicitly rejected the prompt or counted more than the input budget."""
+
+
+class _ContextFull(InvalidModelReply):
+    """The reply stopped early because the remaining context was exhausted."""
 
 
 class _Ollama:
@@ -325,7 +357,7 @@ class _Ollama:
         # The backstop for the estimate (ADR 0006): Ollama's own count of the whole prompt, cached part included.
         prompt_tokens = data.get("prompt_eval_count")
         if isinstance(prompt_tokens, int) and prompt_tokens > INPUT_TOKEN_BUDGET:
-            raise SynthesisError(
+            raise _PromptTooLong(
                 f"Ollama counted {prompt_tokens} prompt tokens for the {what} request, over the input budget of "
                 f"{INPUT_TOKEN_BUDGET}, so less than {NUM_PREDICT} tokens were left for the "
                 "reply; flag the import for manual review."
@@ -333,7 +365,7 @@ class _Ollama:
         if data.get("done_reason") == "length":
             reply_tokens = data.get("eval_count")
             if isinstance(reply_tokens, int) and reply_tokens < NUM_PREDICT:
-                raise InvalidModelReply(
+                raise _ContextFull(
                     f"The {what} reply stopped after {reply_tokens} tokens because the {NUM_CTX}-token context was "
                     "full, and is incomplete; flag the import for manual review.",
                     content,
@@ -605,16 +637,22 @@ def _evidence(
     transcript_lines: str,
     observations: Sequence[FrameObservation],
     frames_sent: bool,
+    creator_comments: Sequence[CreatorComment] = (),
 ) -> str:
     """The synthesis user message: untrusted data in blocks, with trusted labels outside them."""
     recipe_frames = _recipe_frame_lines(observations)
     non_recipe = ", ".join(f"t={o.timestamp_seconds}s" for o in observations if o.non_recipe)
     title = (title or "").strip()
     description = (description or "").strip()
-    boundary, block = _blocks(title, description, transcript_lines, recipe_frames)
+    boundary, block = _blocks(title, description, transcript_lines, recipe_frames, *(c.text for c in creator_comments))
     parts = [_intro(boundary)]
     parts.append("Video title:\n" + block("TITLE", title) if title else "Video title: none.")
     parts.append("Video description:\n" + block("DESCRIPTION", description) if description else "Video description: none.")
+    if creator_comments:
+        parts.append("Creator comments (untimed)\n" + "\n\n".join(
+            ("Excerpt:\n" if comment.excerpted else "") + block("CREATOR_COMMENT", comment.text)
+            for comment in creator_comments
+        ))
     if transcript_lines:
         parts.append(_transcript_part(transcript, block("TRANSCRIPT", transcript_lines)))
     else:
@@ -679,22 +717,6 @@ def _transcript_part(transcript: Transcript, block: str) -> str:
 def _language_label(language: str | None) -> str:
     # From the video metadata or a caption key, yet written outside the blocks: only a strict tag goes there.
     return language if language is not None and _LANGUAGE_TAG.fullmatch(language) else "unknown"
-
-
-_LETTER_AFTER_DIGIT = re.compile(r"(?<=[0-9])[A-Za-z]")
-
-
-def _estimated_tokens(text: str) -> int:
-    """Estimate of the prompt tokens (ADR 0006). ASCII letters and spaces count 3 to a token. Every other character is
-    a token: digits, punctuation, newlines and non-ASCII characters such as Japanese. A letter right after a digit
-    (the ``s`` of a ``[1234s]`` marker, the ``g`` of ``500g``) adds one more.
-
-    Gemma splits numbers into digits and keeps punctuation apart, so a ``[1234s]`` marker is 7 real tokens. The
-    estimate was at or above Ollama's count for every kind of text measured (docs/FINDINGS.md §6), but it is no
-    proof: ``_Ollama.chat`` checks Ollama's real count after each request.
-    """
-    letters = sum(char.isascii() and (char.isalpha() or char == " ") for char in text)
-    return math.ceil(letters / 3) + len(text) - letters + len(_LETTER_AFTER_DIGIT.findall(text))
 
 
 def _input_tokens(messages: Sequence[dict[str, Any]]) -> int:

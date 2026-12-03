@@ -314,6 +314,17 @@ If Whisper is unavailable (whisper-cli missing, or its models cannot be obtained
 captions become the transcript when they could be downloaded; the command then prints a warning on stderr and adds
 it to the recipe's warnings. Without such captions the import fails.
 
+For an explicit YouTube `/shorts/` link or a video with a blank description, the importer tries
+one anonymous lookup of the first five top-sorted comments, without replies. It can supply up to
+two top-level comments by the uploader (pinned first), excerpted to a combined 3,000 characters
+and 1,500 estimated tokens. A Short submitted as a watch or share link with a nonblank description
+does not trigger this lookup. If the lookup is unavailable, the import continues.
+
+The lookup uses no local yt-dlp settings or credentials. Other users' comments and profile details
+are filtered in memory before synthesis and are never logged or saved. The Source note records only
+how many creator comments were supplied, how many were pinned, and whether any were excerpted.
+Saved artifacts contain the derived recipe and provenance, not a copy of the comment response.
+
 If the video or audio download fails with HTTP 403, rerun `recipe import` once to fetch fresh media URLs.
 If it still fails, check whether you can play the video on YouTube.
 
