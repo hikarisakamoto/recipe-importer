@@ -613,6 +613,26 @@ def picture_frames(tmp_path, times):
     return [media.Frame(tmp_path / f"t{t}.jpg", t, float(t)) for t in times]
 
 
+@pytest.mark.parametrize(("stderr", "expected"), [
+    ("[ssim] SSIM Y:-0.016503 All:-0.016503 (-0.071087)", -0.016503),
+    ("[ssim] SSIM Y:0.000000 All:0.000000 (0.000000)", 0.0),
+    ("[ssim] SSIM Y:0.750000 All:0.750000 (6.020600)", 0.75),
+    ("[ssim] SSIM Y:0.750000", None),
+])
+def test_similarity_parses_ffmpeg_score(tmp_path, monkeypatch, stderr, expected):
+    cover, step = picture_frames(tmp_path, (48, 38))
+    for frame in (cover, step):
+        frame.path.write_bytes(b"\xff\xd8\xff")  # JPEG signature; FFmpeg is mocked.
+    monkeypatch.setattr(media, "_run", Mock(return_value=Mock(stderr=stderr)))
+    if expected is None:
+        with pytest.raises(MediaError, match="FFmpeg reported no SSIM"):
+            similarity(step.path, cover.path)
+    else:
+        assert similarity(step.path, cover.path) == expected
+        chosen = select_step_frames([cover, step], [38], cover_timestamp=48, limit=1)
+        assert chosen == ([(1, step)] if expected <= 0 else [])
+
+
 @pytest.mark.parametrize(("steps", "cover", "same_shots", "limit", "expected"), [
     # Every step's own frame; times that were not sent, or no frame at all, give no picture.
     ([10, None, 30, 99], None, [], 10, [(1, 10), (3, 30)]),

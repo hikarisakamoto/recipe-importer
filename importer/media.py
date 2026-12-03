@@ -249,7 +249,7 @@ def similarity(first: Path, second: Path) -> float:
         "-lavfi", "[0:v]scale=160:90,format=gray[a];[1:v]scale=160:90,format=gray[b];[a][b]ssim",
         "-f", "null", "-",
     ], action=f"compare {first.name} with {second.name}")
-    match = re.search(r" All:([0-9.]+)", result.stderr)
+    match = re.search(r" All:([+-]?[0-9.]+)", result.stderr)
     if match is None:
         raise MediaError(f"Cannot compare {first.name} with {second.name}: FFmpeg reported no SSIM.")
     return float(match[1])

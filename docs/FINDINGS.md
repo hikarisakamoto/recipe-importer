@@ -2808,7 +2808,7 @@ Text and action detail, checked on saved pictures:
   edges are sharper. The cover keeps the arrows baked into the first actual video frame, without side panels.
 - **Stir-fry:** “Bi-Carb Soda” at 16 s and “20 minutes then rinse it off” at 19 s are readable; broccoli florets
   and the sauce texture have more detail. The baseline analyzed its frames and saved its cover, then failed while
-  choosing step pictures because the existing FFmpeg SSIM parser does not accept a negative score (`recipe-822.12`).
+  choosing step pictures because FFmpeg reported a negative SSIM score; signed scores are now accepted (`recipe-822.12`).
 - **Pastry:** small Korean instructions and `180°C` at 16–18 s are now crisp; the baseline letters smear into
   the backdrop. The chocolate and pastry edges are easier to distinguish.
 - **Chickpea curry:** already-readable high-contrast subtitles (e.g. the spice list at 24 s and “Simmer for
