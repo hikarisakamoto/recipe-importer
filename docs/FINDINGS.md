@@ -2825,3 +2825,34 @@ before and 720×1280 after on these Shorts), with the existing scene edge of 768
 The better source increases JPEG transport bytes but does not increase prompt tokens. Individual requests peaked
 at 3,004 prompt tokens against the 28,672 input budget; the tables sum across all frame-analysis calls, so the
 long-video totals can exceed one request's budget. Time is summed request wall time, excluding queue and extraction.
+
+## One larger retry for a capped recipe reply (2026-12-03, recipe-i8j.65)
+
+The initial recipe request still reserves 4,096 of the 32,768 context tokens. When Ollama
+reports `done_reason=length` at the output cap, a positive exact prompt count of at most
+24,576 permits one repeat of the same request at an 8,192-token reserve. That count
+already measures the prompt being retried, so there is no new fit probe and no evidence
+is removed. A missing or invalid count, a prompt above 24,576, or a second cap leaves the
+import for manual review. A `length` reply below its generation limit still follows the
+existing context-exhaustion path.
+
+Mocked requests covered equality at 24,576, rejection at 24,577, invalid prompt counts,
+and a second cap. At equality the two requests differed only in `num_predict`; mock cases
+also verified that cleanup ran after success or failure.
+
+Replayed L3 beef Wellington on local Ollama 0.40.18 with `gemma4:12b`, under the shared
+GPU lock. Both passes used the same evidence: 927 Whisper segments, 1,138 automatic
+caption segments, and observations from 60 frames. The forced pass reused the live
+frame observations and lowered only the initial recipe call's cap in the replay
+harness. Ollama ran the recipe calls and caption checks for both passes.
+
+| Recipe call | Output cap | Prompt tokens | Output tokens | Stop reason | Validated ingredients / steps |
+|---|---:|---:|---:|---|---:|
+| Ordinary | 4,096 | 21,170 | 3,905 | `stop` | 26 / 35 |
+| Forced cap | 2,048 | 21,170 | 2,048 | `length` | — |
+| Automatic retry | 8,192 | 21,170 | 4,125 | `stop` | 28 / 37 |
+
+The forced call and its sole retry sent identical messages and both reported 21,170
+prompt tokens, leaving 3,406 tokens of headroom after the larger reserve. Both complete
+drafts passed validation, though their ingredient and step counts differed. The
+ordinary run needed no recipe retry. Nothing was published.

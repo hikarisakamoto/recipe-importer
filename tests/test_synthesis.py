@@ -568,7 +568,7 @@ def test_invalid_recipe_reply_is_flagged_for_review(lock_path, make_frames, repl
     assert message in str(error.value)
     assert error.value.reply == reply
     assert "500" not in str(error.value) and "300" not in str(error.value)  # offending values stay out
-    assert len(fake.chats()) == 2  # one frame batch, one recipe request: never retried
+    assert len(fake.chats()) == 2  # an invalid draft or a cap without a prompt count is not retried
     assert fake.requests[-2][2] == {"model": MODEL, "messages": [], "keep_alive": 0}
     assert fake.requests[-1][:2] == ("GET", "/api/ps")
     assert_lock_free(lock_path)
@@ -585,6 +585,51 @@ def test_cut_recipe_reply_says_what_cut_it(lock_path, reply_tokens, message):
         run(fake)
     assert str(error.value) == f"{message}; flag the import for manual review."
     assert error.value.reply == DRAFT[:200]
+
+
+@pytest.mark.parametrize("second_cap", [False, True])
+def test_capped_recipe_retries_once_at_exact_budget(lock_path, second_cap):
+    fake = FakeOllama(
+        lock_path, recipe_reply=DRAFT[:200], done_reason="length", prompt_tokens=24576, reply_tokens=4096,
+    )
+    comments = (CreatorComment("2 tbsp soy", False, False),)
+    second_reply = DRAFT[:400] if second_cap else DRAFT
+
+    def handler(request):
+        response = fake(request)
+        if request.url.path == "/api/chat":
+            body = json.loads(request.content)
+            if body["messages"] and body["options"]["num_predict"] == 8192:
+                data = response.json()
+                data["message"]["content"] = second_reply
+                data.update(done_reason="length" if second_cap else "stop", eval_count=8192 if second_cap else 4100)
+                return httpx.Response(200, json=data)
+        return response
+
+    if second_cap:
+        with pytest.raises(InvalidModelReply, match="reached the 8192-token limit.*manual review") as error:
+            run(handler, creator_comments=comments)
+        assert error.value.reply == second_reply
+    else:
+        assert run(handler, creator_comments=comments).draft == RecipeDraft.model_validate_json(DRAFT)
+    first, retry = fake.chats()
+    assert first["options"] == OPTIONS
+    assert retry == first | {"options": OPTIONS | {"num_predict": 8192}}
+    assert fake.requests[-2][2] == {"model": MODEL, "messages": [], "keep_alive": 0}
+    assert fake.requests[-1][:2] == ("GET", "/api/ps")
+    assert_lock_free(lock_path)
+
+
+@pytest.mark.parametrize("prompt_tokens", [24577, True, 0, "24576"])
+def test_capped_recipe_requires_a_fitting_prompt_count(lock_path, prompt_tokens):
+    fake = FakeOllama(
+        lock_path, recipe_reply=DRAFT[:200], done_reason="length", prompt_tokens=prompt_tokens, reply_tokens=4096,
+    )
+    with pytest.raises(InvalidModelReply, match="reached the 4096-token limit.*manual review") as error:
+        run(fake)
+    assert error.value.reply == DRAFT[:200]
+    assert fake.recipe_chat()["options"] == OPTIONS
+    assert_lock_free(lock_path)
 
 
 @pytest.mark.parametrize(("done_reason", "reply"), [("stop", DRAFT), ("length", DRAFT[:200])])

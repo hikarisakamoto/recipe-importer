@@ -3,11 +3,12 @@
 - Status: Accepted (2026-12-01)
 - Date: 2026-12-01
 - Task: recipe-cs7.48
+- Amended 2026-12-03: recipe-i8j.65 (reuse the capped reply's prompt count for a retry)
 - Supersedes in part: [0006](0006-context-size-for-long-videos.md) (estimate-only fitting)
 
 ## Context
 
-The 32,768-token context reserves 4,096 tokens for each reply. The estimate is cheap but is not a guaranteed upper
+The 32,768-token context normally reserves 4,096 tokens for each reply. The estimate is cheap but is not a guaranteed upper
 bound. It can also reject evidence that fits: the estimate cut roughly half of L3's automatic captions even though
 the full caption check had previously fit by Ollama's count. When the estimate crosses the limit, the recipe path
 can merge transcript lines before it needs to, coarsening the step links. Ollama 0.40.18 has no tokenize endpoint;
@@ -36,8 +37,12 @@ then spent about 74 ms evaluating its prompt, compared with 9–11 s for the pro
   count, use the estimate to select a shorter prefix and verify that candidate. Bound the number of probes instead
   of searching for the last possible line. The caption check remains optional.
 - Send a successful final probe and its real request consecutively under the same GPU lock. Keep `num_ctx` at
-  32,768, the real `num_predict` at 4,096, and the existing model lifetime. A cache miss affects latency, not the
+  32,768, the initial `num_predict` at 4,096, and the existing model lifetime. A cache miss affects latency, not the
   budget decision.
+- If the recipe reply hits the `num_predict` cap, use its positive exact `prompt_eval_count` to decide whether
+  the identical prompt fits with an 8,192-token reply (`prompt_eval_count + 8,192 <= 32,768`). The retry needs
+  no new probe and changes only `num_predict`. Validate its prompt count against the smaller input budget and
+  apply the usual reply checks. There is at most one larger-reserve retry.
 
 ## Alternatives considered
 

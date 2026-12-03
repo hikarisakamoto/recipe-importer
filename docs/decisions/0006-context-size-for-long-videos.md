@@ -4,6 +4,7 @@
 - Partly superseded by 0007: [Exact prompt budget probes](0007-exact-prompt-budget-probes.md) (estimate-only fitting)
 - Date: 2026-12-01
 - Task: recipe-cs7.22
+- Amended 2026-12-03: recipe-i8j.65 (one larger reserve for a capped recipe reply)
 - Supersedes in part: [0004](0004-model-and-inference-settings.md) (`num_ctx`; everything else in 0004 stands)
 
 ## Context
@@ -30,7 +31,11 @@ narration).
 - **`num_ctx` 32768 on every request** of every import: frame batches, the recipe request and the caption check. It
   is still one value, so no request reloads the model.
 - **Input budget** = `num_ctx − num_predict` = 32,768 − 4,096 = **28,672** estimated tokens, for the recipe request
-  and the caption check (whose captions are cut from the end to fit, as before). `num_predict` stays 4096.
+  and the caption check (whose captions are cut from the end to fit, as before). The initial `num_predict` stays 4096.
+- **Capped recipe reply:** retry once with `num_predict` 8192 when Ollama reports `done_reason=length` at the
+  reply limit and a positive `prompt_eval_count` of at most 24,576. Replay the same prompt at `num_ctx` 32768.
+  Without that count or enough room, or if the retry also hits its limit, flag the import for manual review.
+  Frame analysis and caption checking keep their existing limits.
 - **Estimate:** ASCII characters ÷ 3, rounded up, except that each ASCII digit counts as one token, plus one token
   per other character. It was at or above the real count in every request measured, at 0.75–0.96 of the estimate
   (`tests/test_synthesis.py` pins the measured counts).
@@ -87,5 +92,7 @@ narration).
   71 before). So a 60-minute video at L3's density, with a description as long as L3's, no longer fits. L3's caption
   check now carries the captions of the first 1,300 of 2,313 s. Counting exactly with a probe request is follow-up
   recipe-cs7.48.
-- ADR 0004's other settings stand: `think` false, temperature 0 with a fixed seed, `num_predict` 4096, `format`,
-  `keep_alive`, and frame sizes and batches.
+- ADR 0004's other settings stand: `think` false, temperature 0 with a fixed seed, the initial `num_predict` 4096,
+  `format`, `keep_alive`, and frame sizes and batches.
+- The retry spends an extra recipe call only after a cap while preserving the original input budget. A universal
+  8,192-token reserve would cut room for evidence by 4,096 tokens on every recipe request.

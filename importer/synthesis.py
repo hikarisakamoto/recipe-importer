@@ -61,6 +61,7 @@ from .transcript import Transcript
 FRAME_BATCH_SIZE = 6
 NUM_CTX = 32768  # ADR 0006; the same on every request: a different value reloads the model
 NUM_PREDICT = 4096
+RECIPE_RETRY_TOKENS = 8192
 SEED = 42
 KEEP_ALIVE = "10m"  # between the requests of one import; the model is unloaded (keep_alive 0) at the end
 OPTIONS = {"temperature": 0, "seed": SEED, "num_ctx": NUM_CTX, "num_predict": NUM_PREDICT}
@@ -250,12 +251,20 @@ def synthesize(
                         progress("drafting the recipe")
                     messages = recipe_messages(ollama, observations)
                     try:
-                        draft = ollama.chat(messages, RecipeDraft, "recipe")
-                    except (_PromptTooLong, _ContextFull):
-                        if not creator_comments:
+                        try:
+                            draft = ollama.chat(messages, RecipeDraft, "recipe")
+                        except (_PromptTooLong, _ContextFull):
+                            if not creator_comments:
+                                raise
+                            creator_comments = ()
+                            messages = recipe_messages(ollama, observations)
+                            draft = ollama.chat(messages, RecipeDraft, "recipe")
+                    except _ReplyCapped as error:
+                        # The exact count applies to these same messages; do not refit the evidence for the retry.
+                        count = error.prompt_tokens
+                        if type(count) is not int or not 0 < count <= NUM_CTX - RECIPE_RETRY_TOKENS:
                             raise
-                        creator_comments = ()
-                        draft = ollama.chat(recipe_messages(ollama, observations), RecipeDraft, "recipe")
+                        draft = ollama.chat(messages, RecipeDraft, "recipe", num_predict=RECIPE_RETRY_TOKENS)
                     caption_warnings = ()
                     if caption_lines and draft.ingredients:
                         if progress is not None:
@@ -318,6 +327,14 @@ class _ContextFull(InvalidModelReply):
     """The reply stopped early because the remaining context was exhausted."""
 
 
+class _ReplyCapped(InvalidModelReply):
+    """The reply hit its generation limit; keep the exact count for a possible recipe retry."""
+
+    def __init__(self, message: str, reply: str, prompt_tokens: object) -> None:
+        super().__init__(message, reply)
+        self.prompt_tokens = prompt_tokens
+
+
 class _Ollama:
     """The native ``/api/chat`` calls with the ADR 0004 settings."""
 
@@ -348,32 +365,36 @@ class _Ollama:
         count = data.get("prompt_eval_count")
         return type(count) is int and 0 < count <= INPUT_TOKEN_BUDGET
 
-    def chat[M: BaseModel](self, messages: list[dict[str, Any]], reply_model: type[M], what: str) -> M:
-        data = self._chat(messages, reply_model)
+    def chat[M: BaseModel](
+        self, messages: list[dict[str, Any]], reply_model: type[M], what: str, *, num_predict: int = NUM_PREDICT,
+    ) -> M:
+        data = self._chat(messages, reply_model, num_predict=num_predict)
         message = data.get("message")
         content = message.get("content") if isinstance(message, dict) else None
         if not isinstance(content, str):
             raise SynthesisError(f"Ollama returned no message for the {what} request.")
         # The backstop for the estimate (ADR 0006): Ollama's own count of the whole prompt, cached part included.
         prompt_tokens = data.get("prompt_eval_count")
-        if isinstance(prompt_tokens, int) and prompt_tokens > INPUT_TOKEN_BUDGET:
+        input_budget = NUM_CTX - num_predict
+        if isinstance(prompt_tokens, int) and prompt_tokens > input_budget:
             raise _PromptTooLong(
                 f"Ollama counted {prompt_tokens} prompt tokens for the {what} request, over the input budget of "
-                f"{INPUT_TOKEN_BUDGET}, so less than {NUM_PREDICT} tokens were left for the "
+                f"{input_budget}, so less than {num_predict} tokens were left for the "
                 "reply; flag the import for manual review."
             )
         if data.get("done_reason") == "length":
             reply_tokens = data.get("eval_count")
-            if isinstance(reply_tokens, int) and reply_tokens < NUM_PREDICT:
+            if isinstance(reply_tokens, int) and reply_tokens < num_predict:
                 raise _ContextFull(
                     f"The {what} reply stopped after {reply_tokens} tokens because the {NUM_CTX}-token context was "
                     "full, and is incomplete; flag the import for manual review.",
                     content,
                 )
-            raise InvalidModelReply(
-                f"The {what} reply reached the {NUM_PREDICT}-token limit and is incomplete; "
+            raise _ReplyCapped(
+                f"The {what} reply reached the {num_predict}-token limit and is incomplete; "
                 "flag the import for manual review.",
                 content,
+                prompt_tokens,
             )
         try:
             return reply_model.model_validate_json(content)
