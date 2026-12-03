@@ -2753,10 +2753,93 @@ The seven-long replay was skipped because no publication behavior changed.
 The full suite, including the pinned narrated prompt check, passed on
 Python 3.14.8 and 3.12.16 (1,448 tests each).
 
-The remaining decision is whether to route sparse, visually inferred recipes
-to manual review, or continue automatic import and first investigate better
-visual evidence for mirrored labels and short actions. Only the latter can
-recover the correct topping and torching without manual input.
+The owner chose to keep automatic import and investigate better frame reading.
+
+### Reading the existing frames
+
+**Source check.** Strawberry (`5hOnPVx-lnw`, 27 s) has an empty description, no eligible creator comment,
+and four short spoken reactions. The existing two-second grid yields 14 frames. At 00:00 the presenter
+holds a strawberry and a fork; the torch is resting on the counter. The selfie footage mirrors the
+jar label, while the added intro overlay reads normally. At 00:02–00:10 the jar reads
+*Marshmallow Fluff / American Marshmallow Spread* when flipped. Around 00:10 the fork holds the
+coated strawberry (the green part is the strawberry's top); at 00:12 the blue kitchen-torch flame and
+browning are already visible in a sampled frame. The footage supports coating the strawberry with
+marshmallow spread and torching the coating. It does not show pouring a dairy topping or adding mint,
+kiwi, a separate meringue, or alcohol. Denser sampling would not fix the illustrated label/identity errors.
+
+**Replay.** Fresh public media through the importer retrieval, Whisper/caption selection, frame extraction,
+synthesis and draft validation paths at `a5b9b73`; no Mealie publishing. Ollama 0.40.18, `gemma4:12b`,
+seed 42, normal 32,768 context and 4,096 initial output cap. Inputs (including frames and actual PTS) were
+held fixed across variants. Only the vision input changed: six frames as-is (baseline), six horizontally
+reversed (`flip`), two as-is (`pair`), and two horizontally reversed (`flip+pair`). Flipped copies were
+for inference only, leaving source timestamps and original images available for evidence and publishing.
+This tests whether the model reads the same content better before considering a mirror detector or a new
+dependency. A scratch gate applied only to clips at most 60 s with blank description, zero eligible
+creator comments, and at most four primary transcript segments. No video ID, label, timestamp, or
+food-specific word entered the gate or model prompt.
+
+**CPU OCR.** Tesseract English sparse-text mode (`--psm 11`) on the full-size sampled images at
+00:02, 00:04, 00:06, 00:08, 00:10 and 00:12 recovered neither “Marshmallow” nor “Fluff” in either
+orientation. This is a full-frame test; it says nothing about localized OCR with a label detector or a
+different OCR model.
+
+**Strawberry results** (counts after validation; time includes synthesis/model load and unload, not
+retrieval, transcription or discovery):
+
+| Frame input | Rows / steps / warnings | Inference requests | Reading and recipe result |
+|---|---:|---:|---|
+| Current, six originals | 3 / 4 / 3 | 5 | 20.0 s. Frame stage calls the held fork a glass of champagne at 0 s, the spread yogurt at 2–10 s, and the strawberry top mint. Recipe keeps strawberry, yogurt and mint, misses coating, invents plating and topping, and correctly torches at 12 s. No alcohol row. |
+| Six flipped | 4 / 3 / 6 | 5 | 21.5 s. Reads the correct jar label at 2–10 s and sees the torch. Still calls the fork champagne at 0 s and a spoon at 4–8 s. The reversed intro overlay is misread. Recipe drops the yogurt and mint but adds kiwi and meringue, and instructs the reader to plate a dollop and add toppings instead of dipping. |
+| Two originals | Rejected | — | A frame observation reached the 4,096-token reply cap. The existing synthesis path rejected it before drafting. |
+| Two flipped | 2 / 2 / 4 | 9 | 23.0 s. Correctly names both ingredients and gives a torch step at 12 s; it says “Serve with strawberries” rather than coating the fruit before torching. Frame evidence still mislabeled the held fork as champagne, the strawberry top as kiwi, and the coating as meringue in places. The recipe happened not to keep those labels. |
+
+This reproduces the baseline failure mode (unsupported visual labels promoted to recipe facts),
+but not the exact earlier output: the fresh baseline keeps mint instead of white wine and captures the
+torch. A fixed seed and nominal model/version were not enough to treat the earlier output as this run's
+control. The portrait download in this run was 480×854 before inference extraction. Each comparison
+above uses the fresh baseline.
+
+**Decision.** Do not land any variant. The label is readable by the same model once reversed, but flipping
+the whole frame can garble good text and does not resolve the tool or action confusions. Smaller batches
+alone broke automatic import on the targeted video. Combining the changes improved ingredient identity
+and preserved torching in this replay, but still missed the relationship that makes this a recipe
+(strawberry dipped in spread, then torched), and left false facts in tool/ingredient observations.
+
+**Panel controls.** Strawberry was the only clip selected by the scratch gate among eight Shorts
+and seven long videos. For each of the 14 controls, the baseline called the live model. All three
+candidate paths then reran synthesis and validation with baseline model replies keyed by SHA-256
+of the exact serialized request body. Each matched the full ordered list of request hashes and the
+complete validated draft (42/42 comparisons). This measures unchanged requests and downstream
+behavior outside the gate without conflating them with variability from fresh model responses.
+
+| Video | Frames | Primary segments | Creator comments | Baseline rows / steps / warnings | Inference requests |
+|---|---:|---:|---:|---:|---:|
+| Soup | 10 | 42 | 0 | 24 / 20 / 19 | 4 |
+| Stir-fry | 17 | 21 | 0 | 13 / 5 / 1 | 5 |
+| Chickpea | 16 | 13 | 0 | 21 / 6 / 4 | 5 |
+| Curau | 16 | 9 | 0 | 6 / 6 / 3 | 5 |
+| Egg | 16 | 10 | 0 | 4 / 6 / 5 | 5 |
+| Pastry | 13 | 0 | 0 | 2 / 5 / 3 | 4 |
+| Fettuccine | 11 | 1 | 1 | 16 / 8 / 3 | 3 |
+| V1 | 57 | 198 | 0 | 20 / 20 / 5 | 12 |
+| V2 | 60 | 186 | 0 | 15 / 10 / 4 | 12 |
+| V3 | 10 | 0 | 0 | 10 / 5 / 6 | 3 |
+| PT1 | 53 | 192 | 0 | 10 / 14 / 2 | 11 |
+| PT2 | 60 | 110 | 0 | 16 / 15 / 4 | 12 |
+| PT3 | 27 | 24 | 0 | 8 / 8 / 2 | 7 |
+| PT4 | 31 | 0 | 0 | 12 / 15 / 4 | 7 |
+
+Fettuccine stayed on the current path because it has an eligible pinned creator recipe. All 16
+ingredient rows and eight steps were retained; the trial does not change how its visual guesses
+are resolved. Control counts report replay results, not a new quality assessment of each recipe.
+
+**Limitations.** One qualifying clip, one run per variant and one seed/model. The gate measures
+sparse source text, not whether frames are mirrored. The panel verifies isolation and exposes
+failure modes on Strawberry; it cannot establish that the gate or a variant generalizes to other
+mirrored or sparse clips. No localized label OCR or mirror detector was tested. No implementation
+change; `uv run pytest` passed (1,478 tests), and `git diff --check` passed.
+Automatic import remains unchanged. The acceptance criterion remains unmet: no trial omitted or
+flagged unsupported ingredients and actions while preserving the grounded coating and torching method.
 
 ## Preserving portrait detail in Shorts (2026-12-03, recipe-822.5)
 
