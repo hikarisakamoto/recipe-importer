@@ -2550,3 +2550,22 @@ Across the eight Shorts and seven long videos, no transcript link pointed
 to unrelated speech. Requiring exact transcript markers on narrated videos
 would remove three correct visual links: Egg at 7 s and 23 s and PT1's glaze
 pour at 06:00. That variant was not adopted.
+
+## Whisper model verification cost (2026-12-03, recipe-i8j.61)
+
+On the main computer (Python 3.14.8), timed verification alone for the two
+existing pinned model files (875,073,173 bytes total). Each run used a fresh
+process and timed `unverified_whisper_models()` after imports, exercising the
+same full SHA-256 checks used before transcription. For each cold run, file-local
+`POSIX_FADV_DONTNEED` on read-only descriptors evicted the model pages, and
+`fincore` confirmed zero resident pages for both files. The following warm
+run had both files fully resident. Both hashes passed in all six runs.
+
+| Page cache | Run 1 (s) | Run 2 (s) | Run 3 (s) | Median (s) |
+|---|---:|---:|---:|---:|
+| Cold | 0.3771 | 0.3712 | 0.3810 | 0.3771 |
+| Warm | 0.3374 | 0.3318 | 0.3322 | 0.3322 |
+
+Both timings are below the thresholds for an optimization (about 3 s cold
+and 1 s warm). Full verification stays in place on every import that needs
+Whisper, so there is no separate after timing.
