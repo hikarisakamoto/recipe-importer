@@ -217,7 +217,7 @@ def importer_user(
     """The Mealie user of the token, read with ``GET /api/users/self`` and nothing else. Raises MealieError."""
     config.require("mealie_url", "mealie_token")
     with _client(config, transport, timeout=timeout) as client:
-        user = _Publisher(client).user()
+        user = _Publisher(client).user(log_level=logging.DEBUG)
     return ImporterUser(_group(user), user.get("admin") is True, user.get("canOrganize") is True)
 
 
@@ -295,9 +295,9 @@ class _Publisher:
         """The group slug of the importer's user, for recipe links; also checks the token."""
         return _group(self.user())
 
-    def user(self) -> dict[str, Any]:
+    def user(self, *, log_level: int = logging.INFO) -> dict[str, Any]:
         what = "read the importer's Mealie user"
-        return _object(self.request("GET", "/api/users/self", what=what), what)
+        return _object(self.request("GET", "/api/users/self", what=what, log_level=log_level), what)
 
     def publish(self, recipe: Recipe, image: bytes | None, pictures: Mapping[int, bytes], *, base_url: str) -> str:
         group = self.group()
@@ -562,18 +562,19 @@ class _Publisher:
         return "The half-created recipe was deleted."
 
     def request(self, method: str, path: str, *, what: str, expect: Sequence[int] = (200,),
-                subject: str | None = None, **kwargs: Any) -> httpx.Response:
+                subject: str | None = None, log_level: int = logging.INFO, **kwargs: Any) -> httpx.Response:
         # A unit or food name can help the user resolve a CLI error, but is recipe content and stays out of logs.
         action = what if subject is None else f"{what} {subject!r}"
         started = monotonic()
         try:
             response = self.client.request(method, path, **kwargs)
         except httpx.HTTPError as error:
-            _LOG.info("Mealie %s failed cause=%s elapsed_s=%.3f", what, type(error).__name__, monotonic() - started)
+            _LOG.log(log_level, "Mealie %s failed cause=%s elapsed_s=%.3f", what, type(error).__name__,
+                     monotonic() - started)
             raise MealieError(
                 f"Cannot reach Mealie to {action} ({type(error).__name__}); check RECIPE_MEALIE_URL and that Mealie runs."
             ) from None
-        _LOG.info("Mealie %s HTTP %d elapsed_s=%.3f", what, response.status_code, monotonic() - started)
+        _LOG.log(log_level, "Mealie %s HTTP %d elapsed_s=%.3f", what, response.status_code, monotonic() - started)
         if response.status_code in expect:
             return response
         status = response.status_code

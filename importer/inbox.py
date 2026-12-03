@@ -22,7 +22,8 @@ from importer.config import Config, ConfigError
 
 _LOG = logging.getLogger(__name__)
 _TIMEOUT = 3.0
-_COMMAND_TIMEOUT = 10
+_OLLAMA_START_TIMEOUT = 180
+_OLLAMA_STOP_TIMEOUT = 60
 _LOCK_NAME = "recipe-inbox.lock"
 _MAX_REPLY = 4096
 
@@ -142,21 +143,21 @@ def _ollama_up(client: httpx.Client, *, timeout: float = _TIMEOUT) -> bool:
     return False
 
 
-def _wait_for_ollama(client: httpx.Client) -> bool:
-    deadline = monotonic() + 180
+def _wait_for_ollama(client: httpx.Client, deadline: float) -> bool:
     while (remaining := deadline - monotonic()) > 0:
-        sleep(min(2, remaining))
+        if _ollama_up(client, timeout=min(_TIMEOUT, remaining)):
+            return monotonic() < deadline
         remaining = deadline - monotonic()
-        if remaining > 0 and _ollama_up(client, timeout=min(_TIMEOUT, remaining)):
-            return True
+        if remaining > 0:
+            sleep(min(2, remaining))
     return False
 
 
-def _ollama_command(args: tuple[str, ...], action: str) -> None:
+def _ollama_command(args: tuple[str, ...], action: str, *, timeout: float) -> None:
     try:
         subprocess.run(
             args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            check=True, timeout=_COMMAND_TIMEOUT,
+            check=True, timeout=timeout,
         )
     except (OSError, subprocess.SubprocessError):
         raise _WorkerError(f"Ollama {action} command failed; check RECIPE_OLLAMA_{action.upper()}.") from None
@@ -211,31 +212,40 @@ def _poll(api: _Inbox, ollama: httpx.Client, config: Config) -> int:
 
         try:
             if not ollama_up and config.ollama_start:
-                _ollama_command(config.ollama_start, "start")
+                # The command can start the service before it fails or times out.
                 started_ollama = True
-                ollama_up = _wait_for_ollama(ollama)
+                deadline = monotonic() + _OLLAMA_START_TIMEOUT
+                _ollama_command(config.ollama_start, "start", timeout=_OLLAMA_START_TIMEOUT)
+                ollama_up = _wait_for_ollama(ollama, deadline)
             if not ollama_up:
                 raise _WorkerError("Ollama is unavailable; check RECIPE_OLLAMA_URL or start Ollama.")
         except _WorkerError as error:
             api.heartbeat(ollama_up, idle=False, problem=str(error))
             raise
 
+        job = api.claim()
+        if job is None:
+            return 0
+
         status = 0
-        while (job := api.claim()) is not None:
+        while job is not None:
             # A pause here lets this job finish. Only the next claim is blocked by Pause.
             api.heartbeat(ollama_up, idle=False)
             job_status = _process_job(api, job, config)
             if job_status in (130, 143):
+                _LOG.info("Inbox poll interrupted status=%d", job_status)
                 return job_status
             status = max(status, job_status)
             paused, _ = api.heartbeat(ollama_up, idle=False)
             if paused:
                 break
+            job = api.claim()
+        _LOG.info("Inbox poll finished status=%d", status)
         return status
     finally:
         if started_ollama and config.ollama_stop:
             try:
-                _ollama_command(config.ollama_stop, "stop")
+                _ollama_command(config.ollama_stop, "stop", timeout=_OLLAMA_STOP_TIMEOUT)
             except _WorkerError as error:
                 _diagnostic(error, config)
 
@@ -261,7 +271,7 @@ def run() -> int:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                _LOG.info("Inbox poll skipped: worker lock held")
+                _LOG.debug("Inbox poll skipped: worker lock held")
                 return 0
             with (
                 httpx.Client(
@@ -270,9 +280,7 @@ def run() -> int:
                 ) as client,
                 httpx.Client(base_url=config.ollama_url, timeout=_TIMEOUT, trust_env=False) as ollama,
             ):
-                status = _poll(_Inbox(client), ollama, config)
-                _LOG.info("Inbox poll finished status=%d", status)
-                return status
+                return _poll(_Inbox(client), ollama, config)
     except (ConfigError, _WorkerError) as error:
         _diagnostic(error, config)
     except httpx.InvalidURL:

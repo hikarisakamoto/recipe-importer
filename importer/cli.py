@@ -147,7 +147,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command != "inbox":
             _LOG.info("Command started command=%s urls=%d", args.command, len(urls))
         status = _run_command(args, urls)
-        _LOG.info("Command finished command=%s status=%d elapsed_s=%.3f", args.command, status, monotonic() - started)
+        if args.command != "inbox":
+            _LOG.info("Command finished command=%s status=%d elapsed_s=%.3f", args.command, status, monotonic() - started)
     return status
 
 

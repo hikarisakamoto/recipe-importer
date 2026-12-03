@@ -2,6 +2,7 @@ import fcntl
 import json
 import os
 import signal
+import subprocess
 import sys
 from collections import deque
 from dataclasses import replace
@@ -105,7 +106,7 @@ def worker(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("runtime", [True, False])
-def test_held_lock_is_silent(worker, monkeypatch, capsys, runtime):
+def test_held_lock_is_silent(worker, monkeypatch, capsys, runtime, tmp_path):
     if runtime:
         root = os.environ["XDG_RUNTIME_DIR"]
     else:
@@ -117,10 +118,11 @@ def test_held_lock_is_silent(worker, monkeypatch, capsys, runtime):
         assert cli.main(["inbox"]) == 0
     assert capsys.readouterr() == ("", "")
     assert worker.requests == []
+    assert not (tmp_path / "state/recipe/importer.log").exists()
 
 
 @pytest.mark.parametrize("paused,due", [(True, True), (False, False)])
-def test_idle_worker_only_probes_version(worker, paused, due, capsys):
+def test_idle_worker_only_probes_version(worker, paused, due, capsys, tmp_path):
     worker.ollama_up = False
     worker.config = replace(worker.config, ollama_start=("must-not-run",))
     worker.heartbeat_replies.append({"paused": paused, "due": due})
@@ -132,6 +134,15 @@ def test_idle_worker_only_probes_version(worker, paused, due, capsys):
         "version": "", "ollama": "down", "idle": True, "problem": None,
     }
     assert capsys.readouterr() == ("", "")
+    assert not (tmp_path / "state/recipe/importer.log").exists()
+
+
+def test_no_log_if_claim_is_no_longer_due_after_precheck(worker, tmp_path, capsys):
+    worker.claims.clear()
+    assert cli.main(["inbox"]) == 0
+    assert worker.posts("/claim") == [{}]
+    assert capsys.readouterr() == ("", "")
+    assert not (tmp_path / "state/recipe/importer.log").exists()
 
 
 @pytest.mark.parametrize("failure", ["mealie", "mealie-missing", "ollama", "start"])
@@ -253,17 +264,44 @@ def test_ollama_lifecycle(worker, tmp_path, monkeypatch, case, status):
         assert worker.posts("/result")[0]["reason"] == "Unexpected import error."
 
 
-def test_ollama_startup_timeout_stops_without_claiming(worker, monkeypatch):
+@pytest.mark.parametrize("start_result,ready_after,status", [
+    ("ok", 169, 0), ("ok", 181, 1), ("timeout", None, 1), ("failed", None, 1),
+])
+def test_ollama_command_shares_readiness_budget(worker, monkeypatch, start_result, ready_after, status):
     commands = []
     worker.config = replace(worker.config, ollama_start=("start",), ollama_stop=("stop",))
     worker.ollama_up = False
-    monkeypatch.setattr(inbox, "_ollama_command", lambda args, action: commands.append(action))
-    monkeypatch.setattr(inbox, "monotonic", lambda: sum(worker.sleeps))
-    assert cli.main(["inbox"]) == 1
-    assert commands == ["start", "stop"]
-    assert worker.sleeps == [2] * 90
-    assert not worker.posts("/claim")
-    assert "Ollama is unavailable" in worker.posts("/heartbeat")[-1]["problem"]
+    clock = 0
+
+    def command(args, *, timeout, **kwargs):
+        nonlocal clock
+        commands.append((args, timeout))
+        if args == ("start",):
+            if start_result == "timeout":
+                clock += timeout
+                raise subprocess.TimeoutExpired(args, timeout)
+            if start_result == "failed":
+                raise subprocess.CalledProcessError(1, args)
+            clock += 165
+
+    def sleep(seconds):
+        nonlocal clock
+        clock += seconds
+        worker.ollama_up = clock >= ready_after
+
+    monkeypatch.setattr(inbox.subprocess, "run", command)
+    monkeypatch.setattr(inbox, "sleep", sleep)
+    monkeypatch.setattr(inbox, "monotonic", lambda: clock)
+    assert cli.main(["inbox"]) == status
+    assert commands == [(("start",), 180), (("stop",), 60)]
+    if status == 0:
+        assert clock == 169 and worker.posts("/result")
+    else:
+        assert not worker.posts("/claim")
+        problem = "Ollama is unavailable" if start_result == "ok" else "Ollama start command failed"
+        assert problem in worker.posts("/heartbeat")[-1]["problem"]
+        if start_result == "ok":
+            assert clock == 180
 
 
 def test_inbox_config_required_only_by_worker(worker, capsys):
