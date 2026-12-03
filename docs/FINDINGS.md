@@ -2500,9 +2500,8 @@ for videos up to one minute.
   images, including straining and serving.
 - **Egg:** The frames show peeling (7 s), refrigerating (21 s), and mixing the
   contents of the bag (23 s). The draft gained two steps and clarified what to
-  do with the sealed bag. The new timeline links use valid transcript markers
-  but the narration at those markers does not describe peeling or mixing
-  (`recipe-822.10`).
+  do with the sealed bag. The peeling and mixing links used their own frame
+  times, which were not transcript markers; see the `recipe-822.10` replay.
 - **Soup:** This 94-second Short kept the original grid. The frame, recipe and
   caption-check request bodies and the validated recipe were identical.
 
@@ -2538,3 +2537,16 @@ The Fettuccine replay inputs had been removed. On a synthetic reconstruction
 of seven attached-bullet ingredient rows and one paraphrased butter instruction,
 quantity-evidence warnings fell from 8 to 1. The remaining warning correctly
 flags the paraphrased instruction because it does not match the source wording.
+
+## Frame links on narrated steps (2026-12-03, recipe-822.10)
+
+In the seed-42 replay, Egg's 7 s peeling and 23 s mixing links matched their
+step images, which show the actions. Neither time was a transcript marker,
+and the speech at those times does not describe the actions. This is why the
+own-frame exception from `recipe-i8j.47` also applies to narrated videos: the
+link jumps to the visible action when the narration does not describe it.
+
+Across the eight Shorts and seven long videos, no transcript link pointed
+to unrelated speech. Requiring exact transcript markers on narrated videos
+would remove three correct visual links: Egg at 7 s and 23 s and PT1's glaze
+pour at 06:00. That variant was not adopted.
