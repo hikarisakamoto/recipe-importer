@@ -3063,3 +3063,109 @@ segments with 43 separate caption lines after one gated decode; the
 language warning remained. The confident English chicken stir-fry
 (`lxt-mNouhSM`) returned identical text and timestamps (21 segments),
 24 separate caption lines, and no warnings in both arms.
+
+## Sparse Shorts: localized labels and independent action evidence (2026-12-03, recipe-822.7)
+
+Follow-up to the full-frame and two-frame reversal trials above (signed commit `76e53f3`).
+Replayed fresh public footage at `1a90c9d` using the regular source, transcript, frame, synthesis and
+validation paths, with no publishing. Kept the same experimental gate: at most 60 seconds, blank
+description, no eligible creator comment and at most four primary transcript segments. The existing
+frame spacing, overlay evidence and comments path did not change.
+
+**Independent clips.** Screened 14 candidates from Bayashi and Men With The Pot: three exceeded 60
+seconds; of the remaining 11, two had an eligible comment and one had five primary segments. Eight
+qualified. Selected *Deep-Fried Cones* (`ABWuCgARw_0`, 25 s) and *Tomahawk Steaks Infused with Whisky*
+(`obgAfT6Vfwg`, 56 s) for their ambiguous seasonings/liquids and multi-frame actions before inspecting
+candidate drafts. Both had zero primary segments; the whisky in the latter's title is usable source
+text, independent of the bottle label. The other six were gate-screening results only.
+
+**Reference from the source frames.**
+
+| Clip | What the original frames support |
+|---|---|
+| Strawberry (`5hOnPVx-lnw`) | At 0 s, the red fruit and held fork are separate; an added overlay reads normally. The jar label is reversed. At 8 s the green strawberry top is visible between the fork tines at the jar mouth; at 10 s the fork lifts the coated strawberry with spread trailing back into the jar; at 12 s the visible blue flame browns the coating. There is no evidence of champagne, yogurt, mint or pouring a separate topping. |
+| Fettuccine (`gv_CPqTrlaY`) | At 8–10 s, seasoned chicken is seared; at 12–14 s the sampled frames show the sauce and pasta; at 16 s cheese is grated; at 18–20 s the chicken is ready to slice and served over the pasta. The eligible creator pin is the source for exact ingredients and actions that cannot be read from the footage alone. |
+| Deep-Fried Cones | Unlabeled seasoning shakers over ground meat at 8 s; meat goes into a cone at 10 s, cheese into the center at 12 s, and more meat closes it at 14 s. The cones are crumb-coated at 16 s and fried in oil at 18 s. The cheese stretches when opened. The footage does not establish a specific seasoning or meat type. |
+| Tomahawk Steaks | Red and pale onions and red/green chiles are cut and cooked; a labeled bottle is opened at 21 s. Steaks are seasoned and seared at 28–35 s, sliced at 39 s, and served with fried eggs at 42–49 s. Do not infer the contents of a seasoning mix by color or turn serving into extra prep steps. |
+
+**Localized text feasibility.** Tesseract 5.5.3 English sparse-text mode (`--psm 11`) scanned six
+fixed overlapping tiles per existing frame in both orientations. A hint required the same
+alphabetic token (four or more letters, confidence at least 75) in two distinct frames in the
+same orientation. Strawberry produced no such token after 168 OCR passes (6.0 s wall time, four
+CPU workers). Cones and Steaks also produced none (156/192 passes; 5.7/9.4 s). A manually chosen
+rectangle over the label at 2 s reads “Marshmallow Fluff” to a person after horizontal reversal;
+Tesseract returned only fragments in both orientations. This rectangle tests feasibility only:
+its time, coordinates and known orientation never entered an automatic candidate.
+In an isolated Gemma transcription of that rectangle, the reversed crop yielded “Marshmallow”,
+“uff” and “AMERICAN MARSHMALLOW SPREAD”; the original-orientation reply hit the 768-token cap.
+That is evidence for the value of orientation correction on a known label region, not for
+automatically finding the region or choosing its orientation.
+
+**Gated model trials.** Use the existing `gemma4:12b`, seed 42, normal 32,768 context and 4,096
+recipe output cap. Keep the ordinary frame observations. An additional request looks at the existing
+recipe frames in chronological order, ignores text, and records visually grounded actions, food,
+tools and uncertainties with frame seconds. The candidate adds those lines to synthesis evidence
+and tells the recipe stage to preserve supported actions, keep tools out of ingredients, and flag
+unidentified food. The label-plus-action variant also asks the model for up to two package-label
+boxes, crops with the existing FFmpeg, and asks the model to transcribe the original and flipped
+crops together. The original overlays and source frames are retained. The candidate contains no
+video-specific times, words, or crop coordinates.
+
+The Strawberry baseline again promoted yogurt and mint into ingredients, and invented plating and
+topping. It did keep torching at 12 s. The independent pass correctly called the held object a fork,
+identified the torch, and saw the spread trailing back into the jar. It missed that the berry was
+already on the fork and was being coated. The recipe retained yogurt and mint without flagging
+either, and still put the berry on top of a scoop of spread instead of dipping it.
+Automatic localization returned six boxes despite the two-box instruction. The transcription
+used only the first two pairs (0 and 2 s) and delivered no usable timed label line. The first
+crop mostly contained the lid and shirt; the second showed the label after reversal but clipped
+its right edge and included much of the lid. The final recipe was identical to the action-only draft.
+
+On Deep-Fried Cones the baseline retained the cone, cheese, crumbs and frying, although it described
+the initial shaping vaguely. The audit misread cheese as a flat tool and the cone as a separate
+mold, and invented a pour of pale liquid at 8–10 s. Both candidate drafts retained the cheese and
+frying but added the liquid, a mixing step and insertion of a filled mold into a cone. The liquid
+warning questioned its identity, leaving the unsupported action in place. Localization proposed
+a box only 3% of the frame width at 4 s; it was rejected before transcription and added no label.
+
+On Tomahawk Steaks the baseline kept searing and frying the eggs. It mistook pale onion for
+green apple, omitted slicing the cooked steaks, and warned about the title's whisky while
+introducing unsupported beer and wine sightings in the warning. Both candidates reached the
+1,024-token audit reply cap before recipe synthesis; the label variant therefore never reached
+localization. Neither produced a validated draft at the tested limits.
+
+**Cost.** Wall time covers synthesis and model load/unload, excluding source retrieval, transcript
+and CPU OCR. Inference calls include the caption check when present and exclude unload/status.
+Input tokens sum the counts reported by Ollama across the inference calls.
+
+| Clip | Variant | Rows / steps / warnings | Inference calls | Input tokens | Wall time |
+|---|---|---:|---:|---:|---:|
+| Strawberry | Baseline | 3 / 4 / 3 | 5 | 9,984 | 19.8 s |
+| Strawberry | Action | 3 / 3 / 3 | 6 | 16,623 | 27.7 s |
+| Strawberry | Label + action | 3 / 3 / 3 | 8 | 23,077 | 34.0 s |
+| Deep-Fried Cones | Baseline | 5 / 5 / 6 | 4 | 8,654 | 19.5 s |
+| Deep-Fried Cones | Action | 6 / 6 / 8 | 5 | 15,035 | 30.1 s |
+| Deep-Fried Cones | Label + action | 6 / 6 / 8 | 6 | 20,593 | 33.9 s |
+| Tomahawk Steaks | Baseline | 7 / 7 / 9 | 4 | 10,020 | 23.3 s |
+| Tomahawk Steaks | Either candidate | Capped at the audit | 4 attempted each | — | — |
+
+Across the two clips that completed, the action pass added one inference call and 7.9–10.6 s.
+Adding localization as well brought the total overhead to two or three calls and about 14 s
+per clip, with no change to either action-only draft.
+
+**Outside the gate.** Captured the ordered HTTP methods, paths and raw request bodies from each
+live baseline. For each candidate, replayed the baseline responses only when the corresponding
+request matched byte for byte, and compared the full validated draft. This tests that enabling the
+gate does not change traffic or results on excluded videos; it does not measure live inference
+repeatability. Of the original eight Shorts and seven long videos, only Strawberry qualified.
+The seven excluded Shorts and seven long videos matched in all 28 baseline-to-candidate
+comparisons: 246 ordered HTTP requests (190 inference requests) and every validated draft.
+Fettuccine retained all 16 ingredient rows, eight steps and three warnings. Its pinned recipe
+still supplied the onion and composite sauce; the footage supported the chicken, sauce and pasta
+work without establishing the detailed formulation.
+
+**Decision.** Keep the current automatic importer. The localized label pass added cost without a
+usable timed label and the action audit failed to recover Strawberry's coating, introduced an
+unsupported pour on Cones, and capped on Steaks. The existing frames already contain direct
+evidence of dipping and torching, so this trial does not support sampling more frames. The
+recipe-822.7 accuracy criterion remains unmet. `uv run --locked pytest -q`: 1,487 passed.
