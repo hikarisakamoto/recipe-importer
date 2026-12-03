@@ -20,6 +20,7 @@ from importer.inbox_server import Config, InboxError, InboxServer, InboxStore, m
 from importer.sources import SourceError
 
 TOKEN = "worker-token-for-local-tests-only"
+HOST = "inbox.example.test:9926"
 MEALIE = "https://recipes.example.test/library"
 RECIPE = f"{MEALIE}/g/home/r/soup"
 HEARTBEAT = "/api/worker/heartbeat"
@@ -47,6 +48,7 @@ def clock():
 def config(tmp_path):
     return Config.from_env({
         "INBOX_WORKER_TOKEN": TOKEN,
+        "INBOX_ALLOWED_HOSTS": HOST,
         "MEALIE_BASE_URL": MEALIE + "/",
         "INBOX_DB": str(tmp_path / "inbox.db"),
         "INBOX_BIND": "127.0.0.1",
@@ -68,7 +70,7 @@ def record(store, claim, outcome, **fields):
 
 
 def test_config_defaults_and_token(tmp_path):
-    env = {"MEALIE_BASE_URL": MEALIE}
+    env = {"MEALIE_BASE_URL": MEALIE, "INBOX_ALLOWED_HOSTS": f"{HOST}, 127.0.0.1, [::1]:9926"}
     for token in ("", "short", " " * 32):
         with pytest.raises(ValueError, match="INBOX_WORKER_TOKEN"):
             Config.from_env({**env, "INBOX_WORKER_TOKEN": token})
@@ -77,8 +79,24 @@ def test_config_defaults_and_token(tmp_path):
     assert config.db == Path("/data/inbox.db")
     assert (config.bind, config.port) == ("0.0.0.0", 8000)
     assert config.mealie_url == "http://mealie:9000"
+    assert config.allowed_hosts == (HOST, "127.0.0.1", "[::1]:9926")
     with pytest.raises(ValueError, match="INBOX_WORKER_TOKEN"):
         InboxServer(replace(config, token="", db=tmp_path / "inbox.db"))
+
+
+@pytest.mark.parametrize("hosts", [
+    None, "", " ", "inbox.example,", "http://inbox.example", "inbox.example/path",
+    "user@inbox.example", "inbox.example:0", "inbox.example:65536", "inbox example",
+    "inbox..example", "-inbox.example", "[::bad::]", "::1",
+])
+def test_config_rejects_missing_or_malformed_hosts(config, hosts):
+    env = {"MEALIE_BASE_URL": MEALIE, "INBOX_WORKER_TOKEN": TOKEN}
+    if hosts is not None:
+        env["INBOX_ALLOWED_HOSTS"] = hosts
+    with pytest.raises(ValueError, match="INBOX_ALLOWED_HOSTS"):
+        Config.from_env(env)
+    with pytest.raises(ValueError, match="INBOX_ALLOWED_HOSTS"):
+        InboxServer(replace(config, allowed_hosts=() if hosts is None else tuple(hosts.split(","))))
 
 
 def test_migrate_empty_file_and_preserve_existing_state(config, clock):
@@ -271,7 +289,7 @@ def serving(server):
 
 
 def request(server, path, body=None, *, auth=TOKEN, method="POST", media_type="application/json"):
-    headers = {"Content-Type": media_type}
+    headers = {"Content-Type": media_type, "Host": HOST}
     if auth is not None:
         headers["Authorization"] = f"Bearer {auth}"
     if isinstance(body, dict):
@@ -366,7 +384,7 @@ def browser_request(server, path, *, body=None, headers=None):
     if isinstance(body, dict):
         body = urlencode(body)
     with closing(HTTPConnection(*server.server_address, timeout=5)) as connection:
-        connection.request(method, path, body=body, headers=headers or {})
+        connection.request(method, path, body=body, headers={"Host": HOST, **(headers or {})})
         response = connection.getresponse()
         return response.status, dict(response.getheaders()), response.read().decode()
 
@@ -377,8 +395,7 @@ def form_token(server):
 
 
 def origin(server):
-    host, port = server.server_address
-    return f"http://{host}:{port}"
+    return f"http://{server.config.allowed_hosts[0]}"
 
 
 def form_post(server, path, body, flag, *, media_type="application/x-www-form-urlencoded", **headers):
@@ -515,6 +532,41 @@ def test_inbox_rejects_bad_csrf_origin_and_form_bodies(inbox, clock):
     form_post(inbox, "/pause", {"csrf": token}, "forbidden", Origin=own)
     assert not inbox.store.snapshot()[0]["paused"]
     assert not inbox.store.snapshot()[1]
+
+
+def test_host_allowlist_blocks_rebinding_before_dispatch(inbox, caplog):
+    caplog.set_level(logging.INFO, logger="importer.inbox_server")
+    evil = "evil.example:9926"
+    token = form_token(inbox)
+    status, headers, body = browser_request(inbox, "/?private-query", headers={"Host": evil})
+    assert (status, body, headers["Server"]) == (421, "", "recipe-inbox")
+    status, _, body = browser_request(
+        inbox, "/submit", body={"csrf": token, "url": video()},
+        headers={"Host": evil, "Origin": f"http://{evil}", "Content-Type": "application/x-www-form-urlencoded"},
+    )
+    assert (status, body) == (421, "")
+    status, _, body = browser_request(
+        inbox, HEARTBEAT, body='{"version":"0.1.0","ollama":"up"}',
+        headers={"Host": evil, "Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
+    )
+    assert (status, body) == (421, "")
+    assert inbox.store.snapshot()[0]["last_seen"] is None
+    assert not inbox.store.snapshot()[1]
+    assert request(inbox, HEARTBEAT, {"version": "0.1.0", "ollama": "up"})[0] == 200
+    assert browser_request(inbox, "/healthz", headers={"Host": "localhost:8000"})[::2] == (200, "")
+
+    for hosts in ([], [HOST, HOST], [HOST, evil]):
+        with closing(HTTPConnection(*inbox.server_address, timeout=5)) as connection:
+            connection.putrequest("GET", "/", skip_host=True)
+            for host in hosts:
+                connection.putheader("Host", host)
+            connection.endheaders()
+            response = connection.getresponse()
+            assert (response.status, response.read()) == (421, b"")
+    assert browser_request(inbox, "/")[1]["Server"] == "recipe-inbox"
+    assert f"POST {HEARTBEAT} 421" in caplog.messages
+    assert "POST /submit 421" in caplog.messages
+    assert "private-query" not in caplog.text and evil not in caplog.text
 
 
 def test_inbox_page_caps_rows_and_reports_full_queue(inbox, monkeypatch):

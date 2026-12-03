@@ -20,8 +20,8 @@ Errors have no body: 400 invalid request, 401 missing/invalid token, 404
 unknown path or job, 405 unsupported method, 408 body timeout, 409 stale
 claim, 413 body too large, 415 wrong media type, 503 store unavailable.
 
-Run with ``python -m importer.inbox_server``. Set INBOX_WORKER_TOKEN and
-MEALIE_BASE_URL. Optional INBOX_DB, INBOX_MEALIE_URL, INBOX_BIND and
+Run with ``python -m importer.inbox_server``. Set INBOX_WORKER_TOKEN,
+INBOX_ALLOWED_HOSTS and MEALIE_BASE_URL. Optional INBOX_DB, INBOX_MEALIE_URL, INBOX_BIND and
 INBOX_BIND_PORT configure the data file, Mealie probe URL and listen address.
 INBOX_BIND_PORT is the container port; Compose sets its published port separately.
 """
@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import IPv6Address
 from pathlib import Path
 from time import time
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -68,7 +69,8 @@ _CLAIM = "/api/worker/claim"
 _RESULT = re.compile(r"/api/worker/jobs/([1-9][0-9]{0,18})/result")
 _ACTIONS = ("/submit", "/pause", "/resume", "/run-now")
 _JOB_ACTION = re.compile(r"/jobs/([1-9][0-9]{0,18})/(retry|remove)")
-_HOST = re.compile(r"(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?")
+_HOST = re.compile(r"([a-zA-Z0-9.-]+|\[[0-9a-fA-F:.]+\])(?::([1-9][0-9]{0,4}))?")
+_HOST_LABEL = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
 _MESSAGES = {
     "queued": "Video queued.",
     "duplicate": "That video is already queued or running.",
@@ -109,6 +111,28 @@ def _http_base(value: str) -> str:
     return value.rstrip("/")
 
 
+def _validate_hosts(hosts: tuple[str, ...]) -> None:
+    if not hosts:
+        raise ValueError("INBOX_ALLOWED_HOSTS must contain at least one host.")
+    for value in hosts:
+        match = _HOST.fullmatch(value)
+        if match:
+            host, port = match.groups()
+            if port is None or int(port) <= 65535:
+                if host.startswith("["):
+                    try:
+                        IPv6Address(host[1:-1])
+                    except ValueError:
+                        pass
+                    else:
+                        continue
+                elif len(host.removesuffix(".")) <= 253 and all(
+                    _HOST_LABEL.fullmatch(label) for label in host.removesuffix(".").split(".")
+                ):
+                    continue
+        raise ValueError("INBOX_ALLOWED_HOSTS must contain comma-separated host[:port] values.")
+
+
 @dataclass(frozen=True)
 class Config:
     token: str
@@ -117,12 +141,15 @@ class Config:
     db: Path
     bind: str
     port: int
+    allowed_hosts: tuple[str, ...]
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Config:
         token = env.get("INBOX_WORKER_TOKEN", "")
         if len(token) < 32 or not _TOKEN.fullmatch(token):
             raise ValueError("INBOX_WORKER_TOKEN must be a Bearer token of at least 32 characters.")
+        allowed_hosts = tuple(host.strip() for host in env.get("INBOX_ALLOWED_HOSTS", "").split(","))
+        _validate_hosts(allowed_hosts)
         return cls(
             token,
             _http_base(env.get("MEALIE_BASE_URL", "")),
@@ -130,6 +157,7 @@ class Config:
             Path(env.get("INBOX_DB", "/data/inbox.db")),
             env.get("INBOX_BIND", "0.0.0.0"),
             int(env.get("INBOX_BIND_PORT", "8000")),
+            allowed_hosts,
         )
 
 
@@ -497,6 +525,7 @@ class InboxServer(ThreadingHTTPServer):
     def __init__(self, config: Config, *, clock: Callable[[], float] = time) -> None:
         if len(config.token) < 32 or not _TOKEN.fullmatch(config.token):
             raise ValueError("INBOX_WORKER_TOKEN must be a Bearer token of at least 32 characters.")
+        _validate_hosts(config.allowed_hosts)
         self.config = config
         self.store = InboxStore(config, clock=clock)
         super().__init__((config.bind, config.port), InboxHandler)
@@ -504,7 +533,23 @@ class InboxServer(ThreadingHTTPServer):
 
 class InboxHandler(BaseHTTPRequestHandler):
     server: InboxServer
+    server_version = "recipe-inbox"
+    sys_version = ""
     timeout = 5
+
+    def version_string(self) -> str:
+        return self.server_version
+
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        if self.command == "GET" and self._path() == "/healthz":
+            return True
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1 or hosts[0] not in self.server.config.allowed_hosts:
+            self._reply(421)
+            return False
+        return True
 
     def _path(self) -> str:
         return self.path.partition("?")[0]
@@ -581,10 +626,8 @@ class InboxHandler(BaseHTTPRequestHandler):
             self._reply(503)
 
     def _same_origin(self) -> bool:
-        hosts = self.headers.get_all("Host", [])
-        if len(hosts) != 1 or not _HOST.fullmatch(hosts[0]):
-            return False
-        own = f"http://{hosts[0]}"  # This server only speaks HTTP; ignore forwarded headers.
+        # parse_request already checked Host; this server only speaks HTTP.
+        own = f"http://{self.headers['Host']}"
         origins = self.headers.get_all("Origin", [])
         if origins:
             return origins == [own]

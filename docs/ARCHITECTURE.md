@@ -156,6 +156,7 @@ admin warns). It exits 1 if a check fails and writes nothing, not even the log.
 to `/submit`, `/pause`, `/resume`, `/run-now`, and `/jobs/<id>/retry` or `/jobs/<id>/remove`, then redirect to `/`.
 POSTs require a 12-hour HMAC token (key stored in SQLite) and a matching Origin, or a matching Referer
 only when Origin is absent. The page uses origin-only referrers for form navigation and sends none on external links.
+All requests except `GET /healthz` require a single exact `Host` in `INBOX_ALLOWED_HOSTS` or receive an empty `421`.
 
 ### Inbox worker API
 

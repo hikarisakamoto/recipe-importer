@@ -62,6 +62,7 @@ its VRAM are needed for gaming or other work.
   pause, retry or remove jobs, but cannot reach Mealie credentials through the inbox or run anything other
   than the existing import of a canonical YouTube URL. Bind only to the HomeLab LAN address and do not forward
   the port from the router.
+- Require a single exact `Host` from `INBOX_ALLOWED_HOSTS` on every request except `GET /healthz` to block DNS rebinding.
 - Protect worker API requests with a separate Bearer token: `INBOX_WORKER_TOKEN` on the HomeLab must match
   `RECIPE_INBOX_TOKEN` on the PC. Compare secrets with `hmac.compare_digest`, keep them outside Git, and
   never send the worker token to the browser. The Mealie publication token stays on the PC.
