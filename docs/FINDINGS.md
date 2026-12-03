@@ -2439,3 +2439,90 @@ The mocked suite passed all 1,308 tests on Python 3.14 and the supported minimum
 Python 3.12. Direct comparison with the pre-change code also confirmed identical
 requests in no-comment runs with narration, captions and frames; frames alone;
 and narration alone.
+
+## Denser sampling for videos up to one minute (2026-12-03, recipe-822.4)
+
+Compared the 10-second grid with a duration-based grid on the same eight
+Shorts and seven long videos as the creator-comment replay. For inputs up to
+and including 60 seconds, the candidate used the greater of 2 seconds and
+duration divided by 16. The FFmpeg duration adjustment and configured frame cap
+still applied. The target of 16 controls spacing; the actual video duration
+can yield an extra endpoint frame. Inputs above 60 seconds kept the 10-second grid.
+
+Each pair used the same downloaded media, metadata, primary transcript,
+captions, and eligible creator-comment excerpts. The replay used `gemma4:12b`
+with seed 42 on local Ollama 0.40.18, under the importer's shared GPU lock.
+Both sides ran recipe synthesis and validation. In the seven long comparisons,
+candidate frame-analysis replies were reused only after the encoded requests
+matched byte for byte. The recipe and caption check ran normally. Timings
+measure Ollama calls in the named stage, excluding GPU-lock waits and media
+preparation; initial model loading can affect the first call. Nothing was
+published.
+
+| Short | Frames | Frame analysis (s) | Recipe generation (s) | Recipe input tokens | Ingredients/steps | Timeline links/step images |
+|---|---:|---:|---:|---:|---:|---:|
+| Pastry | 3 → 13 | 5.51 → 13.16 | 4.02 → 4.74 | 1,584 → 1,922 | 2/3 → 2/6 | 2/2 → 6/6 |
+| Strawberry | 3 → 14 | 5.53 → 13.66 | 3.98 → 4.00 | 1,596 → 1,973 | 4/1 → 3/2 | 0/1 → 0/2 |
+| Fettuccine | 3 → 11 | 5.49 → 11.51 | 12.98 → 12.81 | 2,228 → 2,518 | 17/8 → 16/8 | 0/1 → 0/6 |
+| Stir-fry | 6 → 17 | 7.42 → 16.67 | 10.81 → 10.72 | 2,438 → 2,988 | 12/5 → 12/5 | 5/4 → 5/5 |
+| Chickpea curry | 5 → 16 | 7.33 → 17.05 | 13.63 → 13.68 | 2,257 → 2,808 | 21/6 → 21/6 | 1/1 → 1/6 |
+| Curau | 6 → 16 | 7.14 → 17.34 | 6.97 → 7.15 | 2,319 → 2,732 | 6/6 → 6/6 | 6/2 → 6/5 |
+| Egg | 4 → 16 | 5.83 → 17.73 | 4.61 → 5.07 | 1,615 → 2,072 | 4/4 → 4/6 | 4/0 → 6/3 |
+| Soup (94 s) | 10 → 10 | 10.85 → 10.85 | 19.87 → 19.90 | 2,666 → 2,666 | 24/21 → 24/21 | 21/6 → 21/6 |
+
+Values are control → candidate. Ollama reported the input token counts. The
+seven denser runs added 6.0–11.9 seconds of frame analysis (median 9.3 s) and
+changed recipe generation time by less than a second. Their recipe input
+peaked at 2,988 tokens against the 28,672-token input budget, with the
+4,096-token reply reserve unchanged. The additional frames recovered useful
+actions and step images at that cost, so the importer uses the denser grid
+for videos up to one minute.
+
+- **Pastry:** The 2-second grid captured the 30-second microwave overlay (4 s),
+  cutting (8 s), rolling (12–14 s) and the 180 °C air-fryer overlay (16–18 s).
+  The model read the air-fryer instruction and recovered melting, shaping and
+  loading the basket with appropriate links. It still missed the microwave
+  time and the separate cutting step even though both were visible.
+- **Strawberry:** The torch and flame were visible at 12 s but the frame
+  analysis missed them, and the draft still omitted torching. It described
+  combining the berry with the topping instead of pouring cream, but mistook
+  marshmallow fluff for yogurt and retained the unsupported wine.
+- **Fettuccine:** The new frames showed searing (8 s) and slicing (18 s), and
+  the draft illustrated both. The brief addition of pasta at 13 s still fell
+  between samples; the milk/stock/pasta step used a 12 s image of the liquid
+  being added, with pasta visible at 14 s. The comment preserved all eight
+  steps and both butter allocations in the instructions; the ingredient list
+  combined the two butter rows into one 5 tbsp row.
+- **Stir-fry and chickpea curry:** Ingredient names, amounts, and step content
+  held steady. Stir-fry gained an image for mixing the sauce; chickpea curry
+  gained five step images, including adding the chickpeas and serving.
+- **Curau:** Retained six ingredients and six actions, and gained three step
+  images, including straining and serving.
+- **Egg:** The frames show peeling (7 s), refrigerating (21 s), and mixing the
+  contents of the bag (23 s). The draft gained two steps and clarified what to
+  do with the sealed bag. The new timeline links use valid transcript markers
+  but the narration at those markers does not describe peeling or mixing
+  (`recipe-822.10`).
+- **Soup:** This 94-second Short kept the original grid. The frame, recipe and
+  caption-check request bodies and the validated recipe were identical.
+
+The long-video comparison reports measured frame-analysis time from the
+control, since the candidate reused those replies. Recipe generation ran on
+both sides.
+
+| Long video | Frames | Frame analysis, control (s) | Recipe generation (s) | Recipe input tokens | Ingredients/steps | Timeline links/step images |
+|---|---:|---:|---:|---:|---:|---:|
+| V1 | 57 | 55.78 | 21.37 → 23.42 | 8,269 | 20/20 | 20/18 |
+| V2 | 60 | 60.46 | 16.33 → 18.39 | 8,527 | 15/10 | 10/10 |
+| V3 | 10 | 12.73 | 9.81 → 11.90 | 2,669 | 10/5 | 4/4 |
+| PT1 | 53 | 51.71 | 13.86 → 15.93 | 7,172 | 10/14 | 14/13 |
+| PT2 | 60 | 56.53 | 17.65 → 19.70 | 6,251 | 16/15 | 15/15 |
+| PT3 | 27 | 30.79 | 9.81 → 11.94 | 3,849 | 8/8 | 8/2 |
+| PT4 | 31 | 30.48 | 12.58 → 14.66 | 3,163 | 12/15 | 15/15 |
+
+All seven long videos had byte-identical frame, recipe and caption-check
+request bodies where applicable, and identical validated recipes. Candidate
+recipe timings include reloading the recipe model after the cached frame
+replay, so the timing difference does not measure a change to the long path.
+The replay checked every `analysing the frames, batch k of m` progress update
+on both sides. The full suite passed 1,324 tests on Python 3.14 and 3.12.

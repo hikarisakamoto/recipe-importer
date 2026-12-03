@@ -166,6 +166,10 @@ the streams, plus the audio for Whisper and 64 MiB for frames and small files) e
 root. `RECIPE_MAX_STEP_IMAGES` caps the step pictures Mealie stores per recipe (see [Step pictures](#step-pictures));
 it too can only be lowered.
 
+For videos up to one minute, the importer spaces frames by the greater of 2 seconds or the
+video duration divided by 16, to catch quick steps and on-screen text. Longer videos keep
+the 10-second grid. In both cases the frame cap can increase the spacing.
+
 Precedence: environment variable, then env file, then default. Empty values count as unset. The env file holds one
 `KEY=VALUE` per line with whole-line `#` comments; an `export ` prefix and surrounding quotes are accepted, nothing
 is expanded. Commands that talk to Mealie stop with a message naming any missing setting.

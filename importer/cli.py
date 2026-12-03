@@ -901,6 +901,7 @@ def _publish_import(
     progress.stage(4, "Writing the recipe with Ollama", "extracting the frames")
     frames = media.extract_frames(
         video, work.path / "frames", longest_edge=media.READ_EDGE, allow_upscale=True, max_frames=config.max_frames,
+        interval_seconds=media.frame_interval(metadata.get("duration")),
     )
     result = synthesis.synthesize(
         transcript=primary, captions=captions, title=_metadata_text(metadata, "title"),

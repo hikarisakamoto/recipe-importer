@@ -10,6 +10,10 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Use up to two uploader comments as recipe evidence for explicit YouTube Shorts links or videos with a blank
   description, and record the supplied comment counts in the recipe's Source note.
 
+### Changed
+
+- Sample frames more densely on videos up to one minute to catch quick cooking steps and on-screen text.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added

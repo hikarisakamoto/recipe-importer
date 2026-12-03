@@ -22,6 +22,9 @@ from pathlib import Path
 from time import monotonic
 
 FRAME_INTERVAL_SECONDS = 10.0
+SHORT_VIDEO_SECONDS = 60
+SHORT_FRAME_TARGET = 16
+MIN_SHORT_FRAME_INTERVAL_SECONDS = 2.0
 MAX_FRAMES = 60
 SCENE_EDGE = 768  # longest edge for scene and cover judgement (docs/decisions/0004)
 READ_EDGE = 1280  # longest edge for frames whose text must be read (docs/decisions/0004)
@@ -51,6 +54,13 @@ class Frame:
     path: Path
     timestamp_seconds: int  # whole-second label for the model and the recipe contract (rounded pts)
     pts_seconds: float  # exact presentation time from showinfo, to extract the same frame again later
+
+
+def frame_interval(duration_seconds: float | None) -> float:
+    """Prefer a denser grid for videos up to one minute; keep the usual grid otherwise."""
+    if duration_seconds is not None and 0 < duration_seconds <= SHORT_VIDEO_SECONDS:
+        return max(MIN_SHORT_FRAME_INTERVAL_SECONDS, duration_seconds / SHORT_FRAME_TARGET)
+    return FRAME_INTERVAL_SECONDS
 
 
 def extract_frames(

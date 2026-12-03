@@ -71,6 +71,25 @@ def videos(tmp_path_factory):
 # --- frame sampling ---------------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(("duration", "interval"), [
+    (None, 10), (0, 10), (-1, 10), (float("nan"), 10), (float("inf"), 10),
+    (0.25, 2), (24, 2), (32, 2), (48, 3), (60, 3.75), (60.001, 10), (90, 10), (600, 10),
+])
+def test_frame_interval_for_video_duration(duration, interval):
+    assert media.frame_interval(duration) == interval
+
+
+@pytest.mark.parametrize(("cap", "expected"), [
+    (media.MAX_FRAMES, [0, 3, 5, 8, 10, 13, 15, 18, 20, 23, 25, 28, 30, 33, 35, 38]),
+    (3, [0, 13, 27]),
+])
+def test_short_frame_grid_obeys_configured_cap(videos, tmp_path, cap, expected):
+    frames = extract_frames(
+        videos["ramp"], tmp_path / "frames", interval_seconds=media.frame_interval(40), max_frames=cap,
+    )
+    assert [f.timestamp_seconds for f in frames] == expected
+
+
 def test_frames_at_interval_with_exact_timestamps(videos, tmp_path):
     frames = extract_frames(videos["ramp"], tmp_path / "frames")
     assert [f.timestamp_seconds for f in frames] == [0, 10, 20, 30]
@@ -120,7 +139,7 @@ def test_cap_is_never_exceeded(videos, tmp_path, cap, expected):
 
 
 def test_video_shorter_than_interval_gives_first_frame(videos, tmp_path):
-    frames = extract_frames(videos["small"], tmp_path / "frames")
+    frames = extract_frames(videos["small"], tmp_path / "frames", interval_seconds=media.frame_interval(2))
     assert [(f.timestamp_seconds, f.pts_seconds) for f in frames] == [(0, 0.0)]
 
 

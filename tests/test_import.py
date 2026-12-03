@@ -230,7 +230,7 @@ def test_import_runs_in_order_and_cleans_up(pipeline, config, capsys, caption_so
     assert validated.source.channel == "Kitchen"
     assert pipeline.extract_frames.call_args == call(
         work_path / "video.mp4", work_path / "frames", longest_edge=media.READ_EDGE, allow_upscale=True,
-        max_frames=media.MAX_FRAMES,
+        max_frames=media.MAX_FRAMES, interval_seconds=media.FRAME_INTERVAL_SECONDS,
     )
     assert pipeline.synthesize.call_args.kwargs["description"] == "Ingredients"
     assert pipeline.validate_draft.call_args.kwargs["marker_seconds"] == (152,)
@@ -777,6 +777,12 @@ def test_configured_limits_reach_the_expensive_steps(pipeline, config, capsys):
     assert pipeline.fetch_metadata.call_args.kwargs == {"limits": limits}
     assert pipeline.download_video.call_args.kwargs == {"limits": limits}
     assert pipeline.extract_frames.call_args.kwargs["max_frames"] == 20
+
+
+def test_short_video_duration_selects_dense_frames_for_watch_url(pipeline):
+    pipeline.fetch_metadata.return_value["duration"] = 48
+    assert cli.main(["import", INPUT_URL]) == 0
+    assert pipeline.extract_frames.call_args.kwargs["interval_seconds"] == 3
 
 
 @pytest.mark.parametrize("cap_mb, free_mib, message", [
