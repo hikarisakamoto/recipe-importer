@@ -2569,3 +2569,71 @@ run had both files fully resident. Both hashes passed in all six runs.
 Both timings are below the thresholds for an optimization (about 3 s cold
 and 1 s warm). Full verification stays in place on every import that needs
 Whisper, so there is no separate after timing.
+
+## Kingfish Short: speech found, language uncertain (2026-12-03, recipe-822.8)
+
+Replayed Kingfish (`-N0BW1taFD0`) and the music-only chocolate pastry sticks
+control (`x-RcY7Z9aio`) with the importer's metadata, video, caption, WAV and
+Whisper functions in throwaway directories. Used yt-dlp 2026.11.23,
+FFmpeg n9.0.2 and whisper.cpp 1.9.5-dev with the pinned turbo and Silero
+models. All Whisper runs held the shared GPU lock; no synthesis or publication.
+
+Both downloads had stereo AAC at 44.1 kHz; the importer converted the first
+audio stream to 16 kHz mono PCM s16le. FFmpeg `volumedetect` reported:
+
+| Short | Audio duration | Source mean / peak (dBFS) | WAV mean / peak (dBFS) |
+|---|---:|---:|---:|
+| Kingfish | 182.44 s | −25.9 / 0.0 | −26.8 / −1.7 |
+| Pastry sticks | 24.50 s | −16.8 / −2.1 | −18.0 / −2.9 |
+
+Kingfish has narration over music. Its `mr` metadata matched the `mr-orig`
+track, which contained 43 parsed lines spanning 0–181.99 s, including mixed
+speech/music cues. These overlapping cues establish the spread of narration
+but do not separate voice from music or measure their relative levels. The
+left and right channel means were −24.7 and −27.5 dBFS; the modest average
+loss on downmix and successful decoding of the same mono WAV argue against
+phase cancellation or insufficient overall level as the cause of the empty
+transcript. The control had no metadata language or selected original track.
+
+| Kingfish language probe | First 30 s: VAD count / retained / language (p) | Center 30 s: VAD count / retained / language (p) |
+|---|---|---|
+| Production VAD (0.50) | 11 / 27.66 s / `en` (0.122) | 7 / 15.29 s / `gu` (0.140) |
+| VAD 0.35 | 8 / 28.29 s / `gu` (0.151) | 7 / 15.61 s / `gu` (0.132) |
+| VAD 0.25 | 7 / 28.92 s / `en` (0.123) | 5 / 16.40 s / `hi` (0.159) |
+| No VAD | full window / `gu` (0.137) | full window / `gu` (0.160) |
+
+**Cause:** Both production windows contained Silero speech segments, but
+neither Whisper language guess met the 0.60 confidence gate. The importer
+returned no speech with a language-disagreement warning before requesting a
+full decode. The underlying low language scores persisted without VAD; the
+replay does not isolate why the model was uncertain.
+
+Forcing `-l mr` with default VAD on the full WAV kept 46 VAD segments
+(106.14 s; the detector's estimate, not a voice/music split) and produced
+12 text segments at 0.07–180.07 s, including fish preparation and a
+marinade instruction. Some timings were broad: one segment covered
+31.34–89.00 s. Forcing `mr` without VAD produced 20 text segments at
+0–180.08 s and also recovered recipe narration. At VAD thresholds 0.35 and
+0.25 the forced decodes kept 37 segments (109.24 s) and 33 segments
+(114.99 s), producing 7 and 13 text segments respectively. Lowering VAD
+alone never got language selection past the gate.
+
+The control returned no speech in production: VAD found zero segments in
+both windows (the entire clip in each), and also found zero in full-track
+probes at all three thresholds. Bypassing VAD guessed `en` (0.537) and a
+forced full decode with automatic language emitted one `*music*` segment,
+which the current parser counts as text.
+
+**Owner decision (recipe-822.11):** The smallest viable recovery is one
+decode with unchanged VAD and the metadata language, limited to
+VAD-positive audio with no confident language window and non-empty
+original captions matching a supported metadata language. Captions would
+only help decide whether to try; the transcript would remain Whisper and
+ADR 0005 / `recipe-cs7.36` would still reserve caption substitution for
+Whisper unavailability. Bypassing the language gate can admit incidental
+speech, music or a wrong metadata language, and recovered text can have
+imprecise timestamps. The pastry control, with neither VAD speech nor
+caption text, does not cover those risks. Disabling VAD adds false-text
+risk without solving language detection; whole-track normalisation would
+also boost the music and has no demonstrated benefit here. No importer
+change was made.
