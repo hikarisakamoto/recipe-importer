@@ -1,8 +1,8 @@
-# Mealie for the recipe-importer HomeLab deployment.
+# Mealie and inbox for the recipe-importer HomeLab deployment.
 #
 # Usage:
 #   cp deployment/.env.example deployment/.env   # then edit the values
-#   docker compose -f deployment/compose.yaml --env-file deployment/.env up -d
+#   docker compose -f deployment/compose.yaml --env-file deployment/.env up -d mealie
 #   (podman compose works the same way)
 #
 # First login uses Mealie's documented default admin account
@@ -68,3 +68,44 @@ services:
       resources:
         limits:
           memory: "${MEALIE_MEM_LIMIT:-1000M}"
+
+  inbox:
+    # Multi-arch index verified with `docker buildx imagetools inspect docker.io/library/python:3.14.10-alpine`.
+    image: docker.io/library/python:3.14.10-alpine@sha256:5862d971d1f0ae26b258cefa4e893556b1d3aba81bd2ff30888704ad378bab67
+    command: ["python", "-m", "importer.inbox_server"]
+    working_dir: /app
+    user: "${MEALIE_PUID:-1000}:${MEALIE_PGID:-1000}"
+    restart: unless-stopped
+    ports:
+      - "${MEALIE_BIND_ADDR:-127.0.0.1}:${INBOX_PORT:-9926}:8000"
+    environment:
+      # The server requires both. Defaults let Compose still manage Mealie before the inbox is configured.
+      INBOX_WORKER_TOKEN: "${INBOX_WORKER_TOKEN:-}"
+      INBOX_ALLOWED_HOSTS: "${INBOX_ALLOWED_HOSTS:-}"
+      MEALIE_BASE_URL: "${MEALIE_BASE_URL:?set MEALIE_BASE_URL in .env}"
+      INBOX_MEALIE_URL: "${INBOX_MEALIE_URL:-http://mealie:9000}"
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ./inbox/app:/app:ro
+      - ./inbox/data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=4m,mode=1777,noexec,nosuid,nodev
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    pids_limit: 32
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - 'from urllib.request import ProxyHandler, build_opener; assert build_opener(ProxyHandler({})).open("http://127.0.0.1:8000/healthz", timeout=3).status == 200'
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "1m"
+        max-file: "3"
