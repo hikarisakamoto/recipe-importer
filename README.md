@@ -146,12 +146,12 @@ chmod 600 ~/.config/recipe/importer.env   # then edit it
 |---|---|---|
 | `RECIPE_MEALIE_URL` | none | Mealie base URL as reached from the main computer |
 | `RECIPE_MEALIE_TOKEN` | none | API token of the dedicated non-admin importer user (secret, never logged) |
-| `RECIPE_INBOX_URL` | none | Home inbox HTTP(S) base URL, required for `recipe inbox` (e.g. `http://<homelab-ip>:9926`) |
-| `RECIPE_INBOX_TOKEN` | none | Secret matching the HomeLab's `INBOX_WORKER_TOKEN`, required for `recipe inbox` |
+| `RECIPE_INBOX_URL` | none | Home inbox HTTP(S) base URL, required for `recipe inbox` (e.g. `http://<homelab-ip>:9926`; host and port must be in `INBOX_ALLOWED_HOSTS`) |
+| `RECIPE_INBOX_TOKEN` | none | Secret matching the HomeLab's `INBOX_WORKER_TOKEN`, required for `recipe inbox`; never logged |
 | `RECIPE_OLLAMA_URL` | `http://127.0.0.1:11434` | Local Ollama server |
 | `RECIPE_OLLAMA_MODEL` | `gemma4:12b` | Model ([ADR 0004](docs/decisions/0004-model-and-inference-settings.md)) |
-| `RECIPE_OLLAMA_START` | none | Optional command the inbox worker runs if Ollama is down and a job is due (arguments, no shell) |
-| `RECIPE_OLLAMA_STOP` | none | Optional command the inbox worker runs on exit if it started Ollama (arguments, no shell) |
+| `RECIPE_OLLAMA_START` | none | Optional inbox-only command when Ollama is down and a job is due; command and readiness checks share 180 seconds (arguments, no shell) |
+| `RECIPE_OLLAMA_STOP` | none | Optional inbox-only command on exit after this poll attempted to start Ollama; 60-second timeout (arguments, no shell) |
 | `RECIPE_WORK_ROOT` | `$XDG_CACHE_HOME/recipe` (`~/.cache/recipe`) | Managed area for temporary import directories (absolute path, `~` allowed) |
 | `RECIPE_RETENTION_DAYS` | `7` | Days before `recipe cleanup` removes a retained import directory (0–3650) |
 | `RECIPE_MAX_VIDEO_MINUTES` | `60` | Longest video to import (1–60) |
@@ -207,24 +207,26 @@ The doctor only reads: it downloads, pulls, loads and creates nothing and does n
 
 ## Network and firewall
 
-Nothing can be reached from the internet: Mealie listens on the LAN only and Ollama on loopback only, and only
+Nothing can be reached from the internet: Mealie and the optional inbox listen on the LAN only, Ollama on loopback, and only
 outbound connections leave the LAN ([docs/PROJECT.md](docs/PROJECT.md) §15).
 
 | Connection | From → to | Details |
 |---|---|---|
 | Importer → Mealie | main computer → `<homelab-ip>` | TCP 9925, HTTP, API token in the `Authorization` header |
 | Browsers → Mealie | LAN devices → `<homelab-ip>` | TCP 9925, HTTP, Mealie login |
+| Browsers → inbox | LAN devices → `<homelab-ip>` | TCP 9926, HTTP, no login |
+| Inbox worker → inbox | main computer → `<homelab-ip>` | TCP 9926, HTTP, worker token in the `Authorization` header |
 | Importer → Ollama | main computer → `127.0.0.1` | TCP 11434, loopback only |
 | Outbound | main computer → internet | HTTPS: YouTube (yt-dlp), Hugging Face (Whisper models, once), Ollama registry (`ollama pull`) |
-| Outbound | HomeLab → internet | HTTPS: `ghcr.io` (Mealie image, when pulling) |
+| Outbound | HomeLab → internet | HTTPS: `ghcr.io` (Mealie image) and Docker Hub (inbox Python image), when pulling |
 
 Nothing connects to the main computer: the importer listens on no port, and Mealie never fetches from it (the importer
-uploads the cover). Mealie on the LAN is plain HTTP, so the token and the recipes cross the LAN unencrypted, and
-Mealie serves recipe images without a login (`/api/media/*`): run it on a trusted home LAN only.
+uploads the cover). Both HomeLab services use plain HTTP, so tokens cross the LAN unencrypted. Run both on a trusted
+home LAN only; the inbox has no login, and Mealie serves recipe images without a login (`/api/media/*`).
 
-- **HomeLab.** Mealie's port is published on the LAN address only (`MEALIE_BIND_ADDR=<homelab-ip>`; without it the
+- **HomeLab.** Both ports are published on the LAN address only (`MEALIE_BIND_ADDR=<homelab-ip>`; without it the
   compose file falls back to loopback). Docker writes its own iptables rules for published ports, which ufw's rules
-  do not cover, so ufw cannot restrict port 9925: the bind address is the control. Never bind it to `0.0.0.0`.
+  do not cover, so the bind address is the control. Never bind either port to `0.0.0.0`.
   Give the HomeLab a DHCP reservation on the router: after an address change Docker can no longer bind the port and
   Mealie does not start.
 - **Router.** No port forwarding to the HomeLab or the main computer.
@@ -236,6 +238,7 @@ Check (the Local Address column of `ss` must show exactly the address given):
 
 ```bash
 ss -ltn 'sport = :9925'                       # on the HomeLab: <homelab-ip>:9925, never 0.0.0.0, * or [::]
+ss -ltn 'sport = :9926'                       # if using the inbox: <homelab-ip>:9926 only
 ss -ltn 'sport = :11434'                      # on the main computer: 127.0.0.1:11434, never 0.0.0.0, * or [::]
 curl -s http://<homelab-ip>:9925/api/app/about   # on the main computer: Mealie's version, "allowSignup":false
 recipe doctor                                 # on the main computer: everything an import needs
@@ -253,13 +256,68 @@ A new router, another subnet, or a new address for the HomeLab:
 
    ```bash
    cd ~/recipe-mealie
-   docker compose --env-file .env up -d
+   docker compose --env-file .env up -d mealie
    docker inspect -f '{{.State.Health.Status}}' recipe-mealie   # wait for "healthy"
    ss -ltn 'sport = :9925'                                      # <homelab-ip>:9925 only
    ```
 
-3. On the main computer, set `RECIPE_MEALIE_URL=http://<homelab-ip>:9925` in `~/.config/recipe/importer.env`, then
-   run `ss -ltn 'sport = :11434'` and `recipe doctor`.
+3. If using the inbox, update `INBOX_ALLOWED_HOSTS` in the HomeLab `.env` and run `docker compose up -d inbox`.
+4. On the main computer, set `RECIPE_MEALIE_URL=http://<homelab-ip>:9925` and, if enabled,
+   `RECIPE_INBOX_URL=http://<homelab-ip>:9926` in `~/.config/recipe/importer.env`. Run `ss -ltn 'sport = :11434'`
+   and `recipe doctor`.
+
+## Import from any device
+
+The optional home inbox lets you queue a YouTube cooking video from a phone, tablet or computer. Open
+`http://<homelab-ip>:9926/` on your home LAN and paste the link. The inbox can accept links while the main computer
+is off. It has no login: anyone on the LAN can use it, so **never forward its port**.
+
+The main computer imports due jobs automatically while it is on and its systemd user session is running. An import
+uses the same GPU and VRAM as `recipe import`. If shutdown interrupts a job, the next poll puts it back in the queue
+without counting a failure. Failed jobs retry once a day, up to three attempts total.
+
+- **Pause** stops new claims and lets an active import finish. **Resume** permits new claims.
+- **Run now** makes waiting jobs due on the next poll, including jobs in backoff. It does not wake the PC.
+- **Retry** puts a failed job back in the queue with a fresh attempt count.
+- **Remove** removes a job from the inbox. It cannot cancel an active job or delete a recipe from Mealie.
+
+### Set up the inbox
+
+1. Follow [HomeLab inbox deployment](deployment/README.md#inbox). On the main computer, complete the regular
+   importer setup, then add these to `~/.config/recipe/importer.env`:
+
+   ```dotenv
+   RECIPE_INBOX_URL=http://<homelab-ip>:9926
+   RECIPE_INBOX_TOKEN=<inbox-worker-token>
+   # Optional, for a PC using local-ai:
+   RECIPE_OLLAMA_START="local-ai engine"
+   RECIPE_OLLAMA_STOP="systemctl --user stop local-ai-ollama.service"
+   ```
+
+   The token must match `INBOX_WORKER_TOKEN` on the HomeLab. Leave both Ollama commands empty for a generic setup
+   where you run Ollama separately. Only `recipe inbox` may start Ollama, and only when configured and a job is due.
+   The stop command runs when the worker attempted the start. With the local-ai example, that also stops Ollama
+   for Open WebUI if you started using it during the inbox run.
+
+2. From a checkout or release source tree, copy the user units. The service uses `~/.local/bin/recipe`, the default
+   location for the `uv tool install` instructions above. Adjust the copied `ExecStart` if you installed elsewhere.
+   The worker reads its own config file; put secrets there, not in the service unit.
+
+   ```bash
+   mkdir -p ~/.config/systemd/user
+   install -m 644 deployment/systemd/recipe-inbox.{service,timer} ~/.config/systemd/user/
+   systemctl --user daemon-reload
+   systemctl --user enable --now recipe-inbox.timer
+   ```
+
+3. Check the schedule and recent worker output:
+
+   ```bash
+   systemctl --user list-timers recipe-inbox.timer
+   journalctl --user -u recipe-inbox
+   ```
+
+   The timer waits a minute after the user manager starts and polls about a minute after each run finishes.
 
 Links that contain the old address (bookmarks, recipe links printed by earlier imports) stop working; Mealie builds
 new links from `MEALIE_BASE_URL`.
@@ -422,15 +480,15 @@ be removed; a later run retries it.
 
 ## Logs
 
-Every command that does work (`import`, `publish`, `cleanup`, `storage`; not `doctor`) appends diagnostics to
+Commands that do work (`import`, `publish`, `cleanup`, `storage`, `inbox`; not `doctor`) append diagnostics to
 `$XDG_STATE_HOME/recipe/importer.log` (default `~/.local/state/recipe/importer.log`, private to your user). The file
 rotates at 256 KiB and three older files are kept, so the logs never exceed about 1 MiB.
 
 The log holds operation names, video IDs, timings (including time spent waiting for the GPU lock), sizes, HTTP
-status codes, outcomes, the exception type of a failure and each import's resource line. It never holds the Mealie
-token, authorization headers, URLs, error messages, recipe or request bodies, tool output, transcripts or media;
-the token, authorization headers and URLs are also redacted as a safeguard. The full error message is printed
-on stderr instead.
+status codes, outcomes, the exception type of a failure and each import's resource line. The inbox worker adds job IDs,
+video IDs, outcomes and durations, plus pre-check or connection errors; idle polls do not write to the log.
+The log omits both tokens, authorization headers, URLs, response and request bodies, recipes, tool output,
+transcripts and media. User-facing import errors go to stderr.
 
 A log that cannot be written never fails a command: it prints one warning on stderr and carries on without the log.
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=Poll the home recipe inbox every minute
+
+[Timer]
+OnStartupSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=10s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

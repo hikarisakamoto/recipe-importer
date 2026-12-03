@@ -1,0 +1,8 @@
+[Unit]
+Description=Import due recipes from the home inbox
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/recipe inbox
+# Let SIGTERM unwind the import and allow up to 60 seconds for the configured Ollama stop command.
+TimeoutStopSec=3min

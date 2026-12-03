@@ -10,6 +10,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Use up to two uploader comments as recipe evidence for explicit YouTube Shorts links or videos with a blank
   description, and record the supplied comment counts in the recipe's Source note.
 - Add `recipe inbox` to process due home inbox jobs on the main computer, with optional Ollama start and stop commands.
+- Add systemd user units and setup instructions for polling the inbox automatically, without logging idle polls.
 
 ### Changed
 
