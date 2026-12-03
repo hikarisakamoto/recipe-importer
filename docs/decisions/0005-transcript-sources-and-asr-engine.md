@@ -1,8 +1,8 @@
 # 0005 — Transcript sources and ASR engine
 
-- Status: Accepted (amended 2026-12-01: listed manual subtitles that fail or have no spoken lines fall back to Whisper)
+- Status: Accepted (amended 2026-12-01 and 2026-12-03)
 - Date: 2026-11-28
-- Tasks: recipe-dy1.7, recipe-dy1.10, recipe-2ns.21, recipe-2ns.23
+- Tasks: recipe-dy1.7, recipe-dy1.10, recipe-2ns.21, recipe-2ns.23, recipe-822.11
 
 ## Context
 
@@ -37,6 +37,14 @@ continues with points 2 and 3 unchanged, and a warning naming the cause is print
 If whisper.cpp is then unavailable and the captions cannot be used either, the import fails with a message naming both
 causes.
 
+Amendment 2026-12-03 (recipe-822.11, owner decision): If Silero finds speech in at least one of the first and
+centered language-probe windows, but neither Whisper language guess reaches 0.60, try one full decode with the
+metadata language and unchanged VAD. Do this only when Whisper supports that language and a matching original
+`<lang>-orig` ASR track was downloaded and parsed with spoken lines. Keep language-disagreement warnings. A
+confident probe follows the existing language selection; two VAD-negative probes or a VAD-negative full decode
+still yield no speech. Captions authorize the attempt and remain cross-check evidence under point 3; empty results
+and decode failures do not promote them to the transcript.
+
 The video description and on-screen text remain separate evidence; quantities are cross-checked across sources.
 
 whisper.cpp is installed from the system packages `whisper-cpp` and `ggml-vulkan` (no user-space builds, per
@@ -56,7 +64,8 @@ whisper.cpp and Ollama never run at the same time: transcription first, then inf
 - A second local inference runtime (whisper.cpp) exists alongside Ollama, justified by the measured accuracy and
   robustness gap. Both are system packages.
 - Code must handle: VAD-run token offsets are not on the real timeline (use segment offsets only); `-l auto` locks to
-  the first 30 s; "0 speech segments" or a language probability below 0.6 means no speech.
+  the first 30 s. The low-confidence retry can recover narration but can also decode music or the wrong language,
+  and recovered segment spans can be too wide for precise step links.
 - Step timestamps from VAD segment starts are within ~0.5 s for English and ~1–2.5 s for Japanese, sufficient for
   "jump to step" links.
 - Since the 2026-12-01 amendment, listed subtitles that cannot be downloaded or read no longer fail the import, and

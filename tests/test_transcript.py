@@ -207,7 +207,9 @@ def test_transcribe_audio(wav, tmp_path, monkeypatch, hint, first, middle, selec
                 fcntl.flock(competing, fcntl.LOCK_EX | fcntl.LOCK_NB)
         notes.append(note)
 
-    result = transcript.transcribe_audio(wav, model_dir, language=hint, keep_audio=keep_audio, progress=report)
+    result = transcript.transcribe_audio(
+        wav, model_dir, language=hint, has_matching_original_captions=True, keep_audio=keep_audio, progress=report,
+    )
     assert notes == ["transcribing the audio with Whisper"]
     expected_segments = (
         TranscriptSegment(1.25, 2.025, "[Chef] Stir well."),
@@ -241,6 +243,64 @@ def test_no_speech_from_detection_or_full_audio_vad(wav, tmp_path, monkeypatch, 
     monkeypatch.setattr(subprocess, "run", run)
     assert transcript.transcribe_audio(wav, tmp_path, language="en") == Transcript((), "whisper", None)
     assert run.call_count == calls
+    assert not wav.exists()
+
+
+@pytest.mark.parametrize(("hint", "first_log", "middle_log", "captions_match", "decode"), [
+    ("mr-IN", detection_log("en", 0.121854), detection_log("gu", 0.139695), True, True),
+    ("mr", NO_VAD_SPEECH, detection_log("en", 0.599999), True, True),
+    ("mr", NO_VAD_SPEECH, NO_VAD_SPEECH, True, False),
+    ("mr", detection_log("en", 0.2), NO_VAD_SPEECH, False, False),
+    ("xx", detection_log("en", 0.2), NO_VAD_SPEECH, True, False),
+    ("auto", detection_log("en", 0.2), NO_VAD_SPEECH, True, False),
+    (None, detection_log("en", 0.2), NO_VAD_SPEECH, True, False),
+])
+def test_low_confidence_metadata_retry(wav, tmp_path, monkeypatch, hint, first_log, middle_log, captions_match, decode):
+    probes = iter((first_log, middle_log))
+
+    def run(args, lock_fd):
+        if args[-1] == "--detect-language":
+            return next(probes)
+        assert args == [
+            "whisper-cli", "-m", str(tmp_path / transcript._WHISPER_MODEL.name),
+            "--vad", "-vm", str(tmp_path / transcript._VAD_MODEL.name),
+            "-f", str(wav), "-l", "mr", "-oj", "-of", args[-1],
+        ]
+        Path(args[-1]).with_suffix(".json").write_bytes((FIXTURES / "whisper-speech.json").read_bytes())
+        return ""
+
+    mocked = Mock(side_effect=run)
+    monkeypatch.setattr(transcript, "_run_whisper", mocked)
+    result = transcript.transcribe_audio(wav, tmp_path, language=hint, has_matching_original_captions=captions_match)
+    expected = Transcript(
+        (TranscriptSegment(1.25, 2.025, "[Chef] Stir well."),) if decode else (), "whisper", "mr" if decode else None,
+    )
+    assert replace(result, language_warning=None) == expected
+    if decode:
+        assert "disagree with metadata (mr)" in result.language_warning
+    assert mocked.call_count == 2 + decode
+    assert not wav.exists()
+
+
+@pytest.mark.parametrize("outcome", [NO_VAD_SPEECH, subprocess.CalledProcessError(10, ["whisper-cli"])])
+def test_metadata_retry_preserves_no_speech_and_decode_failure(wav, tmp_path, monkeypatch, outcome):
+    run = Mock(side_effect=[
+        subprocess.CompletedProcess([], 0, stderr=detection_log("en", 0.2)),
+        subprocess.CompletedProcess([], 0, stderr=NO_VAD_SPEECH),
+        outcome if isinstance(outcome, Exception) else subprocess.CompletedProcess([], 0, stderr=outcome),
+    ])
+    monkeypatch.setattr(subprocess, "run", run)
+    if isinstance(outcome, Exception):
+        with pytest.raises(TranscriptError, match=r"Whisper failed \(exit 10\)") as error:
+            transcript.transcribe_audio(wav, tmp_path, language="mr", has_matching_original_captions=True)
+        assert not isinstance(error.value, WhisperUnavailable)
+    else:
+        assert transcript.transcribe_audio(
+            wav, tmp_path, language="mr", has_matching_original_captions=True,
+        ) == Transcript(
+            (), "whisper", None, language_warning="Whisper language detections disagree with metadata (mr): en (p=0.2).",
+        )
+    assert run.call_count == 3
     assert not wav.exists()
 
 

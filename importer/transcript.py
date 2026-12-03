@@ -28,6 +28,12 @@ _LANGUAGE_DETECTION = re.compile(
 )
 _NO_VAD_SPEECH = re.compile(r"(?m)^.*: Final speech segments after filtering: 0$")
 _MIN_LANGUAGE_PROBABILITY = 0.6
+# Language codes from whisper.cpp 1.9.5 (g_lang), for the low-confidence retry.
+_WHISPER_LANGUAGES = frozenset(
+    "en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no th ur hr bg lt la mi ml "
+    "cy sk te fa lv bn sr az sl kn et mk br eu is hy ne mn bs kk sq sw gl mr pa si km sn yo so af oc ka be tg sd gu am "
+    "yi lo uz fo ht ps tk nn mt sa lb my bo tl mg as tt haw ln ha ba jw su yue".split()
+)
 CaptionProvenance = Literal["manual-subtitles", "asr-captions"]
 
 
@@ -290,6 +296,7 @@ def same_language(first: str | None, second: str | None) -> bool:
 
 def _select_whisper_language(
     hint: str | None, first: tuple[str, float] | None, middle: tuple[str, float] | None,
+    *, has_matching_original_captions: bool,
 ) -> tuple[str | None, str | None]:
     detections = [detection for detection in (first, middle) if detection is not None]
     languages = {language for language, _ in detections}
@@ -303,6 +310,8 @@ def _select_whisper_language(
 
     confident = [detection for detection in detections if detection[1] >= _MIN_LANGUAGE_PROBABILITY]
     if not confident:
+        if detections and has_matching_original_captions and hint in _WHISPER_LANGUAGES:
+            return hint, warning
         return None, warning
     if hint is None:
         return max(confident, key=lambda detection: detection[1])[0], warning
@@ -337,6 +346,7 @@ def transcribe_audio(
     model_dir: Path,
     *,
     language: str | None = None,
+    has_matching_original_captions: bool = False,
     keep_audio: bool = False,
     progress: Callable[[str], None] | None = None,
 ) -> Transcript:
@@ -345,8 +355,10 @@ def transcribe_audio(
     Hold the shared GPU lock across detection and transcription. Use the metadata
     language unless the first and centered 30-second samples confidently agree
     on another language. Without metadata, use the most confident detection.
-    Report language disagreements separately. Return no speech when neither
-    window has confidence >= 0.6 or full-audio VAD reports no speech.
+    Report language disagreements separately. If neither window reaches 0.6,
+    try one decode in the supported metadata language only if a window passed
+    VAD and the caller found non-empty original ASR captions in that language.
+    Return no speech if no decode is selected or full-audio VAD finds none.
     The scratch files are removed, and so is the WAV unless keep_audio is set,
     even on failure. Removal is best effort and never replaces the result or
     the error: the caller's work directory cleanup removes whatever is left.
@@ -368,6 +380,7 @@ def transcribe_audio(
                     hint,
                     _detect_language([*args, "-f", str(first)], lock_fd),
                     _detect_language([*args, "-f", str(middle)], lock_fd),
+                    has_matching_original_captions=has_matching_original_captions,
                 )
                 if selected is None:
                     return Transcript((), "whisper", None, language_warning=warning)

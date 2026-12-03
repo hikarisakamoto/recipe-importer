@@ -219,7 +219,8 @@ def test_import_runs_in_order_and_cleans_up(pipeline, config, capsys, caption_so
             )
         assert pipeline.download_whisper_models.call_args == call(config.whisper_model_dir, progress=ANY)
         assert pipeline.transcribe_audio.call_args == call(
-            work_path / "audio.wav", config.whisper_model_dir, language="en", keep_audio=False, progress=ANY,
+            work_path / "audio.wav", config.whisper_model_dir, language="en",
+            has_matching_original_captions=caption_source is not None, keep_audio=False, progress=ANY,
         )
         assert pipeline.synthesize.call_args.kwargs["transcript"] == pipeline.transcribe_audio.return_value
         assert validated.provenance.transcript == "whisper"
@@ -379,6 +380,7 @@ def test_failed_cross_check_captions_do_not_stop_the_import(pipeline, capsys, st
     assert cli.main(["import", INPUT_URL]) == 0
     assert pipeline.synthesize.call_args.kwargs["transcript"] == pipeline.transcribe_audio.return_value
     assert pipeline.synthesize.call_args.kwargs["captions"] is None
+    assert not pipeline.transcribe_audio.call_args.kwargs["has_matching_original_captions"]
     assert capsys.readouterr() == (f"{RECIPE_URL}\n", f"{REPORT}\n")
 
 
@@ -522,6 +524,7 @@ def test_captions_in_another_language_than_whisper_are_left_out(pipeline, capsys
     )
     assert cli.main(["import", INPUT_URL]) == 0
     assert pipeline.download_caption.called
+    assert not pipeline.transcribe_audio.call_args.kwargs["has_matching_original_captions"]
     assert pipeline.synthesize.call_args.kwargs["transcript"] == pipeline.transcribe_audio.return_value
     assert pipeline.synthesize.call_args.kwargs["captions"] is None
     assert pipeline.publish.call_args.args[0] == without_captions  # no check, and no warning about it
@@ -530,7 +533,9 @@ def test_captions_in_another_language_than_whisper_are_left_out(pipeline, capsys
 
 def test_captions_in_a_regional_variant_of_whisper_language_cross_check(pipeline):
     pipeline.select_caption_track.return_value = transcript.CaptionTrack("en-US-orig", "asr-captions", "en-US")
+    pipeline.fetch_metadata.return_value["language"] = " en_GB "
     assert cli.main(["import", INPUT_URL]) == 0
+    assert pipeline.transcribe_audio.call_args.kwargs["has_matching_original_captions"]
     assert pipeline.synthesize.call_args.kwargs["captions"] == transcript.Transcript(
         pipeline.parse_json3.return_value, "asr-captions", "en-US", "en-US-orig",
     )
@@ -548,6 +553,7 @@ def test_whisper_without_speech_records_no_transcript(pipeline, capsys, caption_
     )
     caption_speech = counted is not None
     assert cli.main(["import", INPUT_URL]) == 0
+    assert pipeline.transcribe_audio.call_args.kwargs["has_matching_original_captions"] is caption_speech
     assert pipeline.synthesize.call_args.kwargs["transcript"] == pipeline.transcribe_audio.return_value
     assert pipeline.synthesize.call_args.kwargs["captions"] is None
     validated = pipeline.publish.call_args.args[0]

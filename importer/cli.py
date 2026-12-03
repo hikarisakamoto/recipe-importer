@@ -1023,10 +1023,11 @@ def _transcripts(
     (only sound tags such as [Music]), a warning names the cause and the import goes on as if there were none. Without
     them Whisper is the transcript, cross-checked by the matching original automatic captions. These are optional: a
     failed download or parse only leaves them out, and so does a Whisper result in another language (a cross-check
-    compares like with like). Only when Whisper is unavailable (whisper-cli not installed, models that cannot be
-    obtained or verified) do the captions become the transcript, with a warning; without them, and after any other
-    Whisper failure, the import fails. When Whisper hears no speech but the captions have some, Whisper's result stands
-    and the warning says so.
+    compares like with like). Non-empty matching original captions also allow a metadata-language decode when VAD
+    found speech but neither language probe was confident. Only when Whisper is unavailable (whisper-cli not
+    installed, models that cannot be obtained or verified) do the captions become the transcript, with a warning;
+    without them, and after any other Whisper failure, the import fails. When Whisper hears no speech but the
+    captions have some, Whisper's result stands and the warning says so.
     """
     track = transcript.select_caption_track(metadata)
     subtitles_failed = None  # why the manual subtitles could not be used
@@ -1051,11 +1052,15 @@ def _transcripts(
             captions = transcript.caption_transcript(url, track, work_path)
     progress.note("preparing the audio for Whisper")
     audio = media.extract_audio(video, work_path / "audio.wav")
+    language = (_metadata_text(metadata, "language") or "").strip() or None
     try:
         transcript.download_whisper_models(config.whisper_model_dir, progress=progress.note)
         whisper = transcript.transcribe_audio(
-            audio, config.whisper_model_dir, language=_metadata_text(metadata, "language"), keep_audio=keep_artifacts,
-            progress=progress.note,
+            audio, config.whisper_model_dir, language=language,
+            has_matching_original_captions=bool(
+                captions and captions.segments and transcript.same_language(language, captions.language)
+            ),
+            keep_audio=keep_artifacts, progress=progress.note,
         )
     except transcript.WhisperUnavailable as error:
         if captions is None:
