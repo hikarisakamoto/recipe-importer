@@ -3000,3 +3000,66 @@ that a VAD-negative full decode stays empty and decode errors still
 propagate.
 
 Follow-up `recipe-822.13` tracks the remaining negative-control gap.
+
+## Whisper false speech on captioned music (2026-12-03, recipe-822.13)
+
+Replayed both policies on the same cached video, metadata, parsed original
+ASR and importer-generated 16 kHz mono WAV. Both used whisper.cpp
+1.9.5-dev with the pinned turbo and Silero models and unchanged VAD
+settings. The baseline suppressed only the caption eligibility flag
+passed to Whisper, reproducing the pre-retry language choice. Measured
+results below use Vulkan under the shared GPU lock; CPU language probes,
+where used, were for candidate screening only.
+
+Eight targeted YouTube searches plus seed videos yielded 72 distinct
+candidates. Of these, 25 had no matching supported original ASR, two
+had no parsed text, seven exceeded the six-minute limit, and three
+were unavailable. All 35 prepared candidates completed the two CPU probes. Three qualified on CPU and
+all three also qualified on Vulkan. The remaining candidates were
+not exhaustively checked on Vulkan, and the targeted sample cannot
+estimate a false-positive rate.
+
+| Source | Metadata / parsed original ASR lines | First / centered probes (VAD count and language score) | Baseline vs. retry |
+|---|---|---|---|
+| Crazy Frog, *Axel F* (`k85mRPqvMbE`) | `bg` / 7 | 2, `en` 0.988591 / 0 | Existing confident-probe path picks `bg` in both arms. One identical segment (0.55–14.11 s) contains rhythmic syllables consistent with the character's vocalizations. |
+| Darude, *Sandstorm* (`y6120QOlsfU`) | `es` / 10 | 0 / 0 | Instrumental control: both empty, no full decode. |
+| *Beatbox Remix – Soundtrack* (`HoEGDDa7cVU`) | `en` / 3 | 0 / 0 | Both empty, no full decode. |
+| Crazy Frog, *Axel F* techno remix (`3wDkGSe6M7A`) | `en` / 5 | 0 / 0 | Both empty, no full decode. |
+| Crazy Frog, *Axel F* Niotech & Vaent remix (`-mD9tTI2U7A`) | `vi` / 14 | 6, `en` 0.987586 / 0 | Existing confident-probe path picks `vi` in both arms. One identical segment (2.27–24.27 s) renders a Vietnamese channel plug; the run does not independently establish whether it was spoken. |
+| *Real Yodeling in Switzerland* (`XJHn542lPok`) | `nl` / 4 | 2, `en` 0.749528 / 0 | Existing confident-probe path picks `nl` in both arms. One identical segment (0.13–2.72 s) contains syllable-like text rather than identifiable words. |
+| *Chroma* vocal-chop beat (`QzATLQLh9Wg`) | `ro` / 11 | 0 / 0 | Both empty, no full decode. |
+| *Return* vocal-chop beat (`YVedMl0sVn4`) | `en` / 15 | 0 / 0 | Both empty, no full decode. |
+| *Scylla* musical cover (`KFqGL1Lu0SQ`) | `en` / 24 | 0 / 2, `es` 0.293456 | **Retry gate reached.** Baseline exits after the probes. Retry runs one full `en` decode, full-audio VAD finds zero segments, and no transcript is emitted. This is a song with credited vocal performances, not a pure instrumental. |
+| Konnakol duet with drums (`SRzrTGwuRxk`) | `hi` / 7 | 2, `es` 0.389725 / 2, `en` 0.286362 | **Retry gate reached.** Baseline exits after the probes. Retry runs one full `hi` decode (two VAD segments), returning one Hindi word at 9.03–10.05 s. The same scores, segment count and span reproduced on a second Vulkan A/B. |
+| *111 instruments... 111 seconds* (`qOvPWvJaMuc`) | `en` / 4 | 1, `en` 0.422193 / 0 | **Retry gate reached.** Baseline exits after the probes. Retry runs one full `en` decode (one VAD segment) and emits one interjection at 5.60–6.46 s during a visually identified electric-bass passage. The importer returns four separate caption lines alongside the new segment; the baseline no-speech warning disappears. Neither arm logs a language mismatch. |
+
+Empty runs retained the no-speech warning despite parsed caption text and
+returned no caption cross-check. The *Scylla* language warning was also
+identical in both arms. All three nonempty music controls on the existing
+confident-probe path kept their mismatch warnings and separate caption
+counts. The konnakol duet kept its language warning, lost the no-speech
+warning and returned seven separate caption lines. The comparison checked
+whether the transcript stage returned a separate caption track and counted
+its lines; it did not test caption accuracy or use by downstream synthesis.
+
+The konnakol text falls within what appears to be a performance of
+rhythmic syllables and drums, as identified by the source title and
+the performers visible at that timestamp. The instruments video is
+described by its creator as a composed and recorded song, and the
+frames show instrumental performance during the emitted segment.
+Both are likely retry-induced false speech, pending listening
+confirmation. The audio could not be independently listened to in
+this session; source descriptions and credits, timed captions, frames,
+and model output are not a human audio reference. A supplemental CPU
+decode without VAD returned an English phrase on both *Axel F*
+excerpts (consistent with a documented sample in the track) and a singing
+marker on the yodel.
+Those are diagnostic outputs only and do not establish that the
+matched-language text in the production A/B was spoken.
+
+Real-narration controls reproduced recipe-822.11: Kingfish
+(`-N0BW1taFD0`) had no baseline transcript and recovered 12 Marathi
+segments with 43 separate caption lines after one gated decode; the
+language warning remained. The confident English chicken stir-fry
+(`lxt-mNouhSM`) returned identical text and timestamps (21 segments),
+24 separate caption lines, and no warnings in both arms.
