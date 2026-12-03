@@ -166,8 +166,8 @@ def validate_draft(
 
     ``marker_seconds``, ``frame_seconds``, ``non_recipe_frame_seconds`` and ``sent_evidence`` are what synthesis sent
     and classified (``SynthesisResult``). Unusable values are repaired: set to null with a warning, or re-split without
-    loss. A draft without a title, ingredients or steps raises RecipeValidationError. With ``sent_evidence``, each
-    quantity is checked against its source wording, with warnings only; None skips that check. Rules:
+    loss. A draft without a title, ingredients or steps raises RecipeValidationError. With ``sent_evidence``, check
+    each quantity against its source wording and recover clearly supported ingredients from shared lines. Rules:
     docs/ARCHITECTURE.md §4.
     """
     if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, (int, float)) or not (
@@ -200,6 +200,9 @@ def validate_draft(
             f"The recipe draft is unusable ({', '.join(problems)}); check that the video shows a recipe and flag the "
             "import for manual review."
         )
+
+    if sent_evidence:
+        ingredients = _recover_shared_ingredients(ingredients, steps, sent_evidence)
 
     unlinked, out_of_order, without_image = [], [], []
     last_link = -1
@@ -606,6 +609,56 @@ def _evidence_warnings(ingredients: Sequence[Ingredient], sent_evidence: Sequenc
             warnings.append(f"Check the quantity of {name}: {' and '.join(missing)} "
                             f"{'is' if len(missing) == 1 else 'are'} not in its source wording \"{original}\".")
     return warnings
+
+
+_SHARED_INGREDIENT_TAIL = re.compile(
+    rf"(?P<amount>{_AMOUNT})\s*(?P<unit>g|kg|ml|l|oz|lb|tbsp|tsp|cups?)\s+(?:of )?(?P<name>[a-z]+(?: [a-z]+)*)"
+)
+_ADD_CLAUSE = re.compile(r"(?:^|[.!?]\s+)add\s+([^.!?;:\n]+)", re.IGNORECASE)
+
+
+def _recover_shared_ingredients(
+    ingredients: list[Ingredient], steps: Sequence[Step], sent_evidence: Sequence[str],
+) -> list[Ingredient]:
+    """Recover a measured final item on a quoted English line when the method explicitly adds it."""
+    added = set()
+    for step in steps:
+        for clause in _ADD_CLAUSE.findall(step.instruction.strip().lower()):
+            if not re.search(r"\b(?:or|instead|if)\b", clause):
+                added.update(item.strip() for item in re.split(r",|\band\b", clause))
+
+    evidence_lines = {line.strip() for text in sent_evidence for line in text.splitlines()}
+    names = [comparable(ingredient.name).split() for ingredient in ingredients]
+    row_quotes = {comparable(ingredient.original_text or "") for ingredient in ingredients}
+    recovered = []
+    for ingredient in ingredients:
+        recovered.append(ingredient)
+        quote = (ingredient.original_text or "").strip()
+        if ingredient.optional or ingredient.quantity is None or quote not in evidence_lines:
+            continue
+        head, _, tail = quote.rpartition(", ")
+        match = _SHARED_INGREDIENT_TAIL.fullmatch(fold_fractions(tail).lower())
+        if not head or match is None or match["name"] not in added:
+            continue
+        # A comma inside parentheses can be part of a conversion; don't recover from a bracketed phrase.
+        unbracketed = re.sub(r"\([^()]*\)", "", head)
+        if re.search(r"[\[\]{}()]|\b(?:or|instead)\s*$", unbracketed, re.IGNORECASE):
+            continue
+        name = match["name"]
+        if not _says(comparable(unbracketed).split(), comparable(ingredient.name)):
+            continue
+        if _says(comparable(head).split(), name) or comparable(tail) in row_quotes:
+            continue
+        if any(_says(tokens, name) or _says(name.split(), " ".join(tokens)) for tokens in names if tokens):
+            continue
+        if re.search(UNSURE_NUMBER, match["amount"]) or (quantity := amount_value(match["amount"])) is None:
+            continue
+        recovered.append(Ingredient(
+            name=name, quantity=quantity, unit=match["unit"].removesuffix("s"),
+            notes=None, section=ingredient.section, optional=False, originalText=tail,
+        ))
+        names.append(name.split())
+    return recovered
 
 
 def _mentions_any(warning: str, seconds: Collection[int]) -> bool:

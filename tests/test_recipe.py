@@ -375,6 +375,63 @@ def test_ingredient_list_markers_support_positive_quantities(evidence, quote):
     assert checked.ingredients == validate(data).ingredients
 
 
+@pytest.mark.parametrize("amount", ["1 1/4", "1¼", "1.25"])
+def test_recovers_missing_ingredient_from_shared_source_line(amount):
+    water = f"{amount} cups water"
+    quote = (
+        "400g/ 14 oz broccoli florets, broken/cut into small bite size pieces (2 medium heads, ~5 cups) "
+        f"COOKED (steam/boil), {water}"
+    )
+    data = first_ingredient("broccoli florets", 400, "g", quote)
+    data["ingredients"][0]["section"] = "Stir Fry"
+    data["steps"][0]["instruction"] = "Add broccoli, water and Sauce. Stir, simmer 2 min."
+    recipe = validate(data, sent_evidence=(f"STIR FRY:\n{quote}\n",))
+    baseline = validate(data)
+    assert recipe.ingredients[:2] == [
+        baseline.ingredients[0],
+        Ingredient(name="water", quantity=1.25, unit="cup", notes=None, section="Stir Fry",
+                   optional=False, originalText=water),
+    ]
+    assert recipe.ingredients[2:] == baseline.ingredients[1:]
+    assert recipe.steps == baseline.steps
+    assert not any(warning.startswith("Check the quantity of water") for warning in recipe.warnings)
+
+
+@pytest.mark.parametrize(("quote", "step", "evidence"), [
+    ("200 g butter (7 oz)", "Add butter.", None),
+    ("200 g butter, 7 oz butter", "Add butter.", None),
+    ("200 g butter or oil", "Add oil.", None),
+    ("200 g butter or 2 tbsp oil", "Add oil.", None),
+    ("200 g butter or, 2 tbsp oil", "Add oil.", None),
+    ("200 g butter, 2 tbsp oil or stock", "Add oil.", None),
+    ("200 g butter, 2 tbsp oil", "Add butter or oil.", None),
+    ("200 g butter, 2 tbsp oil", "Reserve the oil.", None),
+    ("200 g butter, 2 tbsp oil", "Do not add oil.", None),
+    ("200 g butter, 2 tbsp oil", "Add oil.", "200 g butter, 2 tbsp oil or stock"),
+    ("200 g butter, 2 tbsp oil", "Add oil.", "200 g butter\n2 tbsp oil"),
+    ("200 g butter, 1,500 g oil", "Add oil.", None),
+    ("200 g butter, 1.500 g oil", "Add oil.", None),
+    ("200 g butter, 1/0 cup oil", "Add oil.", None),
+    ("200 g butter (or 7 oz), 2 tbsp oil (optional)", "Add oil.", None),
+])
+def test_shared_source_recovery_leaves_conversions_alternatives_and_uncertain_items_alone(quote, step, evidence):
+    data = first_ingredient("butter", 200, "g", quote)
+    data["ingredients"] = data["ingredients"][:1]
+    data["steps"][0]["instruction"] = step
+    assert validate(data, sent_evidence=(evidence or quote,)).ingredients == validate(data).ingredients
+
+
+@pytest.mark.parametrize("existing_name", ["water", "cold water", "water for the stir fry", "eau"])
+def test_shared_source_recovery_does_not_duplicate_a_row(existing_name):
+    quote = "400 g broccoli florets, 1¼ cups water"
+    data = first_ingredient("broccoli florets", 400, "g", quote)
+    data["ingredients"][-1] |= {
+        "name": existing_name, "originalText": "1¼ cups water" if existing_name == "eau" else None,
+    }
+    data["steps"][0]["instruction"] = "Add broccoli, water and sauce."
+    assert validate(data, sent_evidence=(quote,)).ingredients == validate(data).ingredients
+
+
 def test_attached_bullet_before_ingredient_count():
     data = first_ingredient("chicken breasts", 2, None, "2 chicken breasts")
     checked = validate(data, sent_evidence=(*SENT_EVIDENCE, "-2 chicken breasts"))

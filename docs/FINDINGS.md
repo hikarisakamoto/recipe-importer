@@ -2637,3 +2637,55 @@ caption text, does not cover those risks. Disabling VAD adds false-text
 risk without solving language detection; whole-track normalisation would
 also boost the music and has no demonstrated benefit here. No importer
 change was made.
+
+## Separate ingredients on a shared description line (2026-12-03, recipe-822.6)
+
+The seed-42 stir-fry replay (`lxt-mNouhSM`, `gemma4:12b`, existing `local-ai`
+Ollama service under the shared GPU lock) received this exact description line:
+
+```text
+400g/ 14 oz broccoli florets, broken/cut into small bite size pieces (2 medium heads, ~5 cups) COOKED (steam/boil), 1 1/4 cups water
+```
+
+| Draft ingredient | Quantity / unit | `originalText` |
+|---|---|---|
+| chicken breast | 500 g | `500g/1 lb breast, thinly sliced (or boneless thigh - no need to tenderise)` |
+| baking soda | 1.5 tsp | `1 1/2 tsp baking soda (bi-carb)` |
+| cornflour | 2 tbsp | `2 tbsp cornflour/cornstarch` |
+| soy sauce | 3 tbsp | `3 tbsp soy sauce, all purpose or light (not dark soy)` |
+| Chinese cooking wine | 1.5 tbsp | `1 1/2 tbsp Chinese cooking wine or Mirin*` |
+| oyster sauce | 3 tbsp | `3 tbsp oyster sauce (sub Vegetarian Oyster Sauce)` |
+| sesame oil | 2 tsp | `2 tsp sesame oil` |
+| white pepper | null | `Dash of white pepper (sub black)` |
+| oil | 2 tbsp | `2 tbsp oil (peanut, canola)` |
+| onion | 0.5 (no unit) | `1/2 onion sliced` |
+| garlic | 2 clove | `2 garlic cloves, finely minced` |
+| broccoli florets | 400 g | Full description line quoted above |
+
+Baseline validation preserved all 12 draft rows. The model had already split
+the sesame oil/pepper and onion/garlic lines, but omitted a water row even
+though step 4 (34 s) says “Add broccoli, water and Sauce.” The full source
+quote plus the explicit addition supported a deterministic recovery. On the
+same saved draft, the new validator adds `water` (1.25 `cup`, `Stir Fry`,
+`originalText: "1 1/4 cups water"`) after broccoli. The 12 existing rows, all
+five steps and the white-pepper warning are unchanged. The offline Mealie
+payload contains separate 400 g broccoli and 1¼ cup water shopping rows,
+both named in step 4.
+
+The validator only recovers a final comma-separated, measured item from a
+complete quoted line when an `Add` instruction lists that item separately and
+the draft doesn't already represent it. Requiring both signals avoids
+guessing from conversions, alternatives, or preparation notes. This does not
+parse general ingredient lists or infer ingredients when the draft quotes
+only part of the source line. The synthesis prompt and requests are unchanged.
+
+For the panel comparison, each seed-42 draft was saved once, then validated
+with recovery disabled and enabled against the same sent evidence. On the
+eight Shorts, the sole change was the stir-fry water row (88 → 89 ingredients
+in total); all 60 steps and all warnings were identical. The fettuccine
+conversion remained one row. The curry draft's pre-existing split of
+“coconut oil or ghee” into two required rows remained unchanged
+(`recipe-d81.8`). All seven long-video recipes were identical across
+validators, with 91 ingredient rows, 87 steps and 27 warnings in total.
+
+The full suite passed on Python 3.14.8 and 3.12.16 (1,448 tests each).
