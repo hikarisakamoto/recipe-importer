@@ -80,11 +80,12 @@ the others, and a summary lists each recipe link or failure (PROJECT.md §13):
    subtitle failure too when there was one. Any other Whisper failure fails the import. The warnings are also printed
    to stderr.
    ADR 0005.
-5. **Video and frames.** Download one 480p H.264 file. Select only direct HTTPS formats and force MP4 demuxing in
-   yt-dlp's FFmpeg merger and in `importer/media.py`, with yt-dlp fixups disabled, because FFmpeg format autodetection
-   can follow disguised DASH or HLS manifests to local files. Sample frames at a configurable interval with an FFmpeg
-   `select` filter (exact timestamps; `fps=1/N` mislabels frames), 1280 px for frames that must be read, 768 px for
-   scene judgement, JPEG q≈80.
+5. **Video and frames.** Prefer H.264 with original audio. Use the existing 480 px height cap for landscape;
+   allow portrait formats up to 480 px wide × 854 px high, the same pixel budget as 854×480. Select only direct
+   HTTPS formats and force MP4 demuxing in yt-dlp's FFmpeg merger and in `importer/media.py`, with yt-dlp fixups
+   disabled, because FFmpeg format autodetection can follow disguised DASH or HLS manifests to local files.
+   Sample frames with an FFmpeg `select` filter (exact timestamps; `fps=1/N` mislabels frames), 1280 px longest
+   edge for frames that must be read, 768 px for scene judgement, JPEG q≈80.
 6. **Synthesis.** Frames are analysed in small batches (≈ 6, labelled `t=<s>s`) into per-frame observations; then
    Ollama `/api/chat` combines the transcript (markers in seconds, delimited as untrusted data), the description and
    those observations, with the recipe schema as `format` (settings in ADR 0004). No tools are exposed to the model.
@@ -107,9 +108,10 @@ the others, and a summary lists each recipe link or failure (PROJECT.md §13):
 8. **Cover.** When the model chooses a sent recipe frame with reported on-screen text, synthesis prefers a sent
    finished-dish recipe frame without reported text if it scores at least as high. It picks the highest score,
    breaking ties by earliest timestamp. The chosen frame is taken again from the download at its exact pts
-   and its own size (854×480 from 480p; longest edge ≤ 1280 px, never upscaled), as PNG without metadata. Mealie
-   re-encodes it to WebP. Without a valid choice the YouTube thumbnail gets the same treatment; without either,
-   no cover (FINDINGS.md §5).
+   and its own size (longest edge ≤ 1280 px, never upscaled), as PNG without metadata. Mealie re-encodes it to
+   WebP. Without a valid choice, a portrait download uses a suitable analyzed frame in preference to a landscape
+   or unavailable YouTube thumbnail, ranking finished dishes first. Otherwise use the YouTube thumbnail when
+   available (FINDINGS.md §5 and the portrait detail replay).
    **Step pictures** (PROJECT.md §10): a step's validated `imageTimestampSeconds` frame, unless it is the cover's
    or an earlier step's frame, or shows nearly the same shot as the cover frame or the previous step picture (SSIM
    ≥ 0.4 of 160×90 grayscale copies, measured on V1). At most `RECIPE_MAX_STEP_IMAGES` (default 10), one from each

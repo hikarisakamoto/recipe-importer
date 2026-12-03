@@ -137,6 +137,18 @@ def extract_audio(video: Path, dest: Path) -> Path:
     )
 
 
+def is_landscape_thumbnail(path: Path) -> bool:
+    """Whether this JPEG, PNG or WebP is wider than tall after FFmpeg's autorotation."""
+    path = _existing_file(path)
+    result = _run([
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "info",
+        "-f", _image_demuxer(path), "-i", _input(path), "-map", "0:v:0",
+        "-vf", "showinfo", "-frames:v", "1", "-f", "null", "-",
+    ], action=f"read the dimensions of {path.name}")
+    size = re.search(_SHOWINFO_PREFIX + r"n:\s*0 .*?\bs:(\d+)x(\d+)\b", result.stderr, re.MULTILINE)
+    return size is not None and int(size[1]) > int(size[2])
+
+
 def write_cover(
     dest: Path,
     *,
@@ -147,10 +159,9 @@ def write_cover(
 ) -> Path | None:
     """Write the recipe cover as a metadata-free PNG at ``dest`` and return it, or return None if there is none.
 
-    Policy (docs/FINDINGS.md §5): the frame the model chose, which must be one of the ``frames`` that were sent,
-    taken from ``video`` at its own resolution; otherwise the YouTube ``thumbnail`` (the creator's picture, usually
-    the finished dish), which must be a JPEG, PNG or WebP image whatever its name; otherwise no cover. Longest edge
-    at most ``COVER_EDGE``, aspect ratio kept, never upscaled. PNG adds no second lossy step before Mealie re-encodes
+    Extract the selected cover frame from ``video``: ``cover_timestamp`` must match one of the sampled ``frames``.
+    Otherwise use ``thumbnail`` (a JPEG, PNG or WebP image), or return None if neither is available. Longest edge at
+    most ``COVER_EDGE``, aspect ratio kept, never upscaled. PNG adds no second lossy step before Mealie re-encodes
     the upload to WebP (docs/decisions/0003).
     """
     if dest.suffix.lower() != ".png":

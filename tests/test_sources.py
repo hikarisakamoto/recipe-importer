@@ -17,6 +17,10 @@ ID = "-TestVid_01"
 URL = f"https://www.youtube.com/watch?v={ID}"
 BASE = ["yt-dlp", "--ignore-config", "--js-runtimes", "node"]
 FORMAT = "bv*[height<=480][vcodec^=avc1][protocol=https]+ba[ext=m4a][protocol=https]/b[height<=480][protocol=https]"
+PORTRAIT_FORMAT = (
+    "bv*[width<=480][height>480][height<=854][vcodec^=avc1][protocol=https]+ba[ext=m4a][protocol=https]"
+    "/b[width<=480][height>480][height<=854][protocol=https]/" + FORMAT
+)
 
 
 @pytest.mark.parametrize("url", [
@@ -87,7 +91,7 @@ def test_metadata_exact_args_and_reuse(tmp_path, metadata, run):
     assert sources.fetch_metadata(URL, work_dir) == metadata
     assert sources.fetch_metadata(f"https://youtu.be/{ID}", work_dir) == metadata
     run.assert_called_once_with(
-        BASE + ["--no-playlist", "--skip-download", "--write-info-json", "--no-clean-info-json", "-f", FORMAT,
+        BASE + ["--no-playlist", "--skip-download", "--write-info-json", "--no-clean-info-json", "-f", PORTRAIT_FORMAT,
                 "-o", f"{ID}.%(ext)s", "--", ID],
         cwd=work_dir, check=True, capture_output=True, text=True, timeout=180,
     )
@@ -198,12 +202,21 @@ def test_caption_exact_args(tmp_path, cached, run, key, flag):
     )
 
 
-def test_video_exact_args(tmp_path, cached, run):
+@pytest.mark.parametrize(("dimensions", "selector"), [
+    ({}, FORMAT),
+    ({"width": 854, "height": 480}, FORMAT),
+    ({"width": 480, "height": 480}, FORMAT),
+    ({"width": 240, "height": 426}, FORMAT),  # pre-change portrait cache
+    ({"width": 480, "height": 854}, PORTRAIT_FORMAT),
+])
+def test_video_exact_args(tmp_path, cached, run, dimensions, selector):
+    info = json.loads(cached.read_text())
+    cached.write_text(json.dumps(info | dimensions))
     output = tmp_path / f"{ID}.mp4"
     run.side_effect = lambda *a, **kw: output.write_bytes(b"fake output")
     assert sources.download_video(URL, tmp_path) == output
     run.assert_called_once_with(
-        BASE + ["--load-info-json", cached.name, "--use-extractors", "^$", "-f", FORMAT,
+        BASE + ["--load-info-json", cached.name, "--use-extractors", "^$", "-f", selector,
                 "--merge-output-format", "mp4", "--ppa", "Merger+ffmpeg_i:-f mp4", "--fixup", "never",
                 "--max-filesize", str(sources.MAX_DOWNLOAD_BYTES), "-o", f"{ID}.%(ext)s", "--", ID],
         cwd=tmp_path, check=True, capture_output=True, text=True, timeout=900,
@@ -352,6 +365,27 @@ def write_info(work, formats, **extra):
             "webpage_url": URL, "formats": formats} | extra
     info |= {"requested_formats": formats} if len(formats) > 1 else formats[0]
     (work / f"{ID}.info.json").write_text(json.dumps(info))
+
+
+@needs_tools
+@pytest.mark.parametrize(("sizes", "expected"), [
+    ([(240, 426), (360, 640), (480, 854), (480, 960), (720, 1280)], "v2+140"),
+    ([(426, 240), (640, 360), (854, 480), (1280, 720)], "v2+140"),
+    ([(360, 360), (480, 480), (720, 720)], "v1+140"),
+    ([(None, 426), (None, 854), (480, None)], "v0+140"),
+])
+def test_format_selection_offline(tmp_path, sizes, expected):
+    parts = [
+        VIDEO_PART | {"format_id": f"v{index}", "width": width, "height": height}
+        for index, (width, height) in enumerate(sizes)
+    ]
+    write_info(tmp_path, [*parts, AUDIO_PART])
+    result = subprocess.run(
+        BASE + ["--no-cache-dir", "--load-info-json", f"{ID}.info.json", "--use-extractors", "^$",
+                "--simulate", "--print", "format_id", "-f", sources.VIDEO_FORMAT],
+        cwd=tmp_path, check=True, capture_output=True, text=True,
+    )
+    assert result.stdout.strip() == expected
 
 
 @needs_tools

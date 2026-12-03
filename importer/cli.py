@@ -949,11 +949,22 @@ def _publish_import(
     )
     _write_recipe(work.recipe_file, validated)
     progress.stage(5, "Publishing to Mealie", "preparing the cover and step pictures")
-    # validate_draft keeps only a sent recipe frame as the cover, so the thumbnail is needed only without one.
+    # A model-selected cover needs no thumbnail. If the model gave no valid cover,
+    # a suitable upright still is better than a landscape thumbnail with baked-in side panels.
     cover_timestamp = validated.cover_image_timestamp_seconds
+    thumbnail = _thumbnail(url, work.path) if cover_timestamp is None else None
+    if cover_timestamp is None and sources.is_portrait(metadata):
+        fallback = max(
+            (frame for frame in result.observations if not frame.non_recipe and frame.cover_suitability > 0
+             and 0 <= frame.timestamp_seconds <= metadata["duration"]),
+            key=lambda frame: (frame.shows_finished_dish, frame.cover_suitability, -frame.timestamp_seconds),
+            default=None,
+        )
+        if fallback is not None and (thumbnail is None or media.is_landscape_thumbnail(thumbnail)):
+            cover_timestamp = fallback.timestamp_seconds
+            thumbnail = None
     cover = media.write_cover(
-        work.cover_file, video=video, frames=frames, cover_timestamp=cover_timestamp,
-        thumbnail=_thumbnail(url, work.path) if cover_timestamp is None else None,
+        work.cover_file, video=video, frames=frames, cover_timestamp=cover_timestamp, thumbnail=thumbnail,
     )
     # Pictures only for steps where they add something (PROJECT.md §10): see media.select_step_frames().
     chosen = media.select_step_frames(

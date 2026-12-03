@@ -234,8 +234,7 @@ def validate_draft(
     cover = draft.cover_image_timestamp_seconds
     if cover is not None and cover not in recipe_frames:
         cover = None
-        repairs.append("Removed the cover frame: it was not a recipe frame of the video; the video thumbnail is used "
-                       "if available.")
+        repairs.append("Removed the cover frame: it was not a recipe frame of the video.")
     if non_recipe_frame_seconds:
         times = ", ".join(_clock(second) for second in sorted(set(non_recipe_frame_seconds)))
         repairs.append(f"Frames at {times} were ignored because they do not show this recipe.")

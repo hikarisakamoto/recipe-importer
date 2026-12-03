@@ -583,6 +583,36 @@ def test_chosen_frame_is_the_cover_without_downloading_the_thumbnail(pipeline, c
     assert capsys.readouterr() == (f"{RECIPE_URL}\n", f"{REPORT}\n")
 
 
+@pytest.mark.parametrize(("video_size", "thumbnail", "non_recipe", "expected"), [
+    ((480, 854), "landscape", False, 152),
+    ((480, 854), "portrait", False, None),
+    ((480, 854), "square", False, None),
+    ((480, 854), None, False, 152),
+    ((480, 854), "landscape", True, None),
+    ((854, 480), "landscape", False, None),
+    ((480, 480), "landscape", False, None),
+    ((None, 854), "landscape", False, None),
+])
+def test_cover_fallback_respects_portrait_framing(pipeline, monkeypatch, video_size, thumbnail, non_recipe, expected):
+    pipeline.fetch_metadata.return_value.update(width=video_size[0], height=video_size[1])
+    observation = synthesis.FrameObservation(
+        timestamp_seconds=152, scene="Rice in a bowl", visible_ingredients=[], on_screen_text=[],
+        quantities_shown=[], shows_finished_dish=True, non_recipe=non_recipe, cover_suitability=8, notes=None,
+    )
+    pipeline.synthesize.return_value = replace(pipeline.synthesize.return_value, observations=(observation,))
+    if thumbnail is None:
+        pipeline.download_thumbnail.side_effect = None
+    inspect_thumbnail = Mock(return_value=thumbnail == "landscape")
+    monkeypatch.setattr(media, "is_landscape_thumbnail", inspect_thumbnail)
+
+    assert cli.main(["import", INPUT_URL]) == 0
+    cover = pipeline.write_cover.call_args.kwargs
+    assert cover["cover_timestamp"] == expected
+    assert (cover["thumbnail"] is not None) == (expected is None and thumbnail is not None)
+    assert pipeline.select_step_frames.call_args.kwargs["cover_timestamp"] == expected
+    assert inspect_thumbnail.called == (video_size == (480, 854) and thumbnail is not None and not non_recipe)
+
+
 @pytest.mark.parametrize("missing", [sources.SourceError("yt-dlp failed (exit 1): ERROR: HTTP 404 from <url>"), None],
                          ids=["download-failed", "none-listed"])
 def test_missing_thumbnail_never_fails_the_import(pipeline, capsys, missing):

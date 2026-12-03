@@ -25,9 +25,16 @@ from urllib.parse import parse_qs, urlsplit
 from .prompt_budget import estimated_tokens
 
 # Plain HTTPS only: yt-dlp then fetches exactly the format URL _check_limits checked, never fragments or playlists.
-VIDEO_FORMAT = (
+LEGACY_VIDEO_FORMAT = (
     "bv*[height<=480][vcodec^=avc1][protocol=https]+ba[ext=m4a][protocol=https]"
     "/b[height<=480][protocol=https]"
+)
+# A tall 9:16 rendition gets the same pixel budget as 854×480 landscape. Height > 480
+# makes these branches strictly portrait and leaves the original selection intact otherwise.
+_TALL_FORMAT = "[width<=480][height>480][height<=854]"
+VIDEO_FORMAT = (
+    f"bv*{_TALL_FORMAT}[vcodec^=avc1][protocol=https]+ba[ext=m4a][protocol=https]"
+    f"/b{_TALL_FORMAT}[protocol=https]/{LEGACY_VIDEO_FORMAT}"
 )
 MAX_DURATION_SECONDS = 3600  # the default and highest RECIPE_MAX_VIDEO_MINUTES (ADR 0006)
 MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024  # the default and highest RECIPE_MAX_DOWNLOAD_MB
@@ -138,6 +145,12 @@ def _run(args: list[str], *, cwd: Path, timeout: int, step: str) -> None:
 
 def _positive_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+
+
+def is_portrait(metadata: dict) -> bool:
+    """Whether the selected video format has known dimensions and is taller than wide."""
+    width, height = metadata.get("width"), metadata.get("height")
+    return _positive_number(width) and _positive_number(height) and height > width
 
 
 def _check_download_url(url: object, kind: str) -> None:
@@ -374,13 +387,16 @@ def download_caption(url: str, track_key: str, work_dir: Path) -> Path:
 
 
 def download_video(url: str, work_dir: Path, *, limits: Limits = Limits()) -> Path:
-    """Download the documented <=480p format and original audio as MP4, refusing more than ``limits`` allow."""
+    """Download the checked video format and original audio as MP4, refusing more than ``limits`` allow."""
     video_id, info_path, template = _paths(url, work_dir)
-    _read_metadata(info_path, video_id, limits)
+    info = _read_metadata(info_path, video_id, limits)
+    # Older caches only estimated the <=480-high selection. Don't reselect a taller stream
+    # after checking that estimate. New caches only need the new selector if it chose a tall stream.
+    selector = VIDEO_FORMAT if is_portrait(info) and info["height"] > 480 else LEGACY_VIDEO_FORMAT
     # yt-dlp's own FFmpeg steps would autodetect the downloaded parts and follow a manifest disguised as media:
     # the merger reads each part as MP4 only, and the fixup remuxes, which only adjust container details, are off.
     _run([
-        "--load-info-json", info_path.name, "--use-extractors", "^$", "-f", VIDEO_FORMAT,
+        "--load-info-json", info_path.name, "--use-extractors", "^$", "-f", selector,
         "--merge-output-format", "mp4", "--ppa", "Merger+ffmpeg_i:-f mp4", "--fixup", "never",
         "--max-filesize", str(limits.max_download_bytes), "-o", template, "--", video_id,
     ], cwd=info_path.parent, timeout=900, step="video")

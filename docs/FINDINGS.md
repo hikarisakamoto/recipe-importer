@@ -2757,3 +2757,71 @@ The remaining decision is whether to route sparse, visually inferred recipes
 to manual review, or continue automatic import and first investigate better
 visual evidence for mirrored labels and short actions. Only the latter can
 recover the correct topping and torching without manual input.
+
+## Preserving portrait detail in Shorts (2026-12-03, recipe-822.5)
+
+The original yt-dlp selector was
+`bv*[height<=480][vcodec^=avc1][protocol=https]+ba[ext=m4a][protocol=https]/b[height<=480][protocol=https]`.
+Its height cap had no corresponding width check. On all five panel Shorts checked, the direct HTTPS portrait
+ladder offered 144×256, 240×426, 360×640, 480×854, 608×1080, 720×1280 and 1080×1920. The best
+eligible AVC rendition was 133 at 240×426; the 360×640 and 480×854 renditions both failed the height test.
+The new portrait branches come first, with `width<=480`, `480<height<=854`, the same AVC + M4A preference,
+and the same direct HTTPS restriction. Both long videos still select the original 854×480 rendition and the
+downloaded MP4s match byte for byte. Download and disk checks still apply to the selected streams.
+
+The importer still uses a valid model-selected cover. Otherwise, for a known portrait download, a suitable
+analyzed recipe frame takes precedence over a landscape or missing thumbnail. A portrait or square thumbnail
+can still serve as the fallback. The full cover and step pictures retain the video framing and are not upscaled.
+
+Replayed offline publication using the same baseline transcripts, creator comments and automatic captions,
+with `gemma4:12b`, seed 42, Ollama 0.40.18 and the shared GPU lock. The tables compare baseline → new.
+Step WebPs are the actual files sent as assets. Stored cover bytes are the sum of the three variants generated
+offline by Mealie v3.31.0's `PillowMinifier` with its pinned Pillow 13.0.0. Mealie was not contacted. Mealie's
+600×600 list-thumbnail crop remains; the original and normal recipe-card cover keep the portrait framing.
+Soup's new frame was selected by the model; egg's model still returned no cover, exercising the new fallback.
+
+| Video | Selected format | Download bytes | Saved step frame size | Cover source and PNG size |
+|---|---|---:|---|---|
+| Soup `Xl_hwp62mdA` | 133+140 → 135+140 | 3,026,680 → 7,399,609 | 240×426 → 480×854 | Thumbnail 1280×720 → frame 0 s, 480×854 |
+| Egg `nEvrPn18Aas` | 133+140-9 → 135+140-9 | 1,309,880 → 2,959,466 | 240×426 → 480×854 | Thumbnail 1280×720 → frame 0 s, 480×854 |
+| Stir-fry `lxt-mNouhSM` | 133+140-11 → 135+140-11 | 2,633,778 → 8,139,919 | No saved steps → 480×854 | Frame 48 s, 240×426 → 480×854 |
+| Pastry `x-RcY7Z9aio` | 133+140 → 135+140 | 799,078 → 1,949,046 | 240×426 → 480×854 | Frame 20 s, 240×426 → 480×854 |
+| Chickpea curry `K8nXED9LfmA` | 133+140-20 → 135+140-20 | 2,106,184 → 6,831,435 | 240×426 → 480×854 | Frame 40 s, 240×426 → 480×854 |
+| V1 `-Hay0V7JaqE` | 135+140-20 | 34,030,744 | 854×480 | Frame 20 s, 854×480 |
+| V2 `IrYmAtIYV-0` | 135+140-3 | 32,091,866 | 854×480 | Frame 470 s, 854×480 |
+
+| Video | Stored cover bytes (all variants) | Step bytes (all steps) | Total stored bytes | Frame-analysis seconds | Prompt tokens (Δ) | Generated tokens |
+|---|---:|---:|---:|---:|---:|---:|
+| Soup | 79,608 → 81,440 | 55,070 → 157,398 | 134,678 → 238,838 | 10.82 → 10.77 | 5,132 (0) | 840 → 826 |
+| Egg | 56,298 → 34,852 | 21,500 → 75,798 | 77,798 → 110,650 | 17.58 → 15.12 | 8,116 (0) | 1,669 → 1,248 |
+| Stir-fry | 38,820 local cover only → 103,306 | No saved steps → 81,764 | No complete baseline → 185,070 | 16.66 → 16.38 | 8,545 (0) | 1,392 → 1,362 |
+| Pastry | 17,496 → 41,978 | 30,012 → 114,132 | 47,508 → 156,110 | 13.24 → 14.34 | 6,841 (0) | 988 → 1,212 |
+| Chickpea curry | 39,060 → 110,800 | 51,108 → 167,722 | 90,168 → 278,522 | 17.16 → 17.64 | 8,118 (0) | 1,530 → 1,559 |
+| V1 | 54,144 | 178,842 | 232,986 | 55.68 → 55.95 | 28,737 (0) | 5,489 → 5,489 |
+| V2 | 81,082 | 186,408 | 267,490 | 60.41 → 60.52 | 30,018 (0) | 6,268 → 6,268 |
+
+Text and action detail, checked on saved pictures:
+
+- **Soup:** “translucent” at 60 s and “parmigiano-reggiano” at 80 s were readable before but are sharper now,
+  with less ringing around the letters. The cover is the upright pot shot with its original subtitle fragment.
+- **Egg:** no recipe text in the sampled shots. Peeling, pouring and the cut yolk are legible; shell and yolk
+  edges are sharper. The cover keeps the arrows baked into the first actual video frame, without side panels.
+- **Stir-fry:** “Bi-Carb Soda” at 16 s and “20 minutes then rinse it off” at 19 s are readable; broccoli florets
+  and the sauce texture have more detail. The baseline analyzed its frames and saved its cover, then failed while
+  choosing step pictures because the existing FFmpeg SSIM parser does not accept a negative score (`recipe-822.12`).
+- **Pastry:** small Korean instructions and `180°C` at 16–18 s are now crisp; the baseline letters smear into
+  the backdrop. The chocolate and pastry edges are easier to distinguish.
+- **Chickpea curry:** already-readable high-contrast subtitles (e.g. the spice list at 24 s and “Simmer for
+  30 minutes” at 35 s) stay readable; the new frames better resolve the lentils and the texture of the cooked dish.
+- **V1:** subtitles and the “2 Cups” overlay remain readable.
+- **V2:** Japanese and English ingredient cards at 60–90 s remain readable, including the small quantities.
+  For both long videos the vision JPEGs, step WebPs, cover PNG and all three Mealie cover variants matched
+  byte for byte.
+
+The largest new Short step WebP was 48,784 bytes and the largest full cover WebP was 36,290 bytes,
+below the existing 100 KB and 200 KB targets (PROJECT.md §10). Including all cover variants, Short picture
+storage was 110,650–278,522 bytes per recipe. The vision longest edge stayed at 1280 px for reading (722×1280
+before and 720×1280 after on these Shorts), with the existing scene edge of 768 px and six frames per batch.
+The better source increases JPEG transport bytes but does not increase prompt tokens. Individual requests peaked
+at 3,004 prompt tokens against the 28,672 input budget; the tables sum across all frame-analysis calls, so the
+long-video totals can exceed one request's budget. Time is summed request wall time, excluding queue and extraction.

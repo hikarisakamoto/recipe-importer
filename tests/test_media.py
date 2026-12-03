@@ -441,6 +441,19 @@ def cover(media_files, tmp_path, video, *, timestamp=0, thumbnail=None, frames=N
     )
 
 
+@pytest.mark.parametrize(("picture_size", "landscape"), [
+    ("480x360", True), ("360x480", False), ("360x360", False),
+])
+def test_thumbnail_orientation(tmp_path, picture_size, landscape):
+    thumbnail = tmp_path / "thumb.png"
+    ffmpeg("-f", "lavfi", "-i", f"testsrc=size={picture_size}", "-frames:v", "1", thumbnail)
+    assert media.is_landscape_thumbnail(thumbnail) is landscape
+
+
+def test_thumbnail_orientation_applies_exif(cover_media):
+    assert not media.is_landscape_thumbnail(cover_media["exif.jpg"])
+
+
 def test_cover_is_exactly_the_chosen_frame(cover_media, tmp_path):
     frames = extract_frames(cover_media["flicker"], tmp_path / "frames", interval_seconds=3)
     assert [f.timestamp_seconds for f in frames] == [0, 3, 6, 9]
