@@ -6,8 +6,8 @@ an application/json object of at most 4096 bytes:
 
 * /api/worker/heartbeat accepts {"version": str, "ollama": "up" | "down",
   "problem": str | null (optional), "idle": bool (optional, defaults to true)}.
-  Returns 200 {"paused": bool, "due": bool}. An idle heartbeat recovers stale
-  claims. Send idle=false while working. Due indicates a due job and no
+  Returns 200 {"paused": bool, "due": bool}. An idle heartbeat immediately
+  requeues interrupted claims. Send idle=false while working. Due indicates a due job and no
   outstanding claim; check paused separately before starting work.
 * /api/worker/claim accepts {}. Returns 200 {"id": int, "url": str,
   "claim_id": str}, or 204 with no body when it cannot claim.
@@ -222,8 +222,8 @@ class InboxStore:
             if idle:
                 db.execute("""
                     UPDATE jobs SET state = 'queued', claim_id = NULL, claimed_at = NULL, next_attempt_at = ?
-                    WHERE state = 'running' AND claimed_at < ?
-                """, (now, now - 3 * 60 * 60))
+                    WHERE state = 'running'
+                """, (now,))
             self._prune(db, now)
             db.execute("""
                 UPDATE worker SET last_seen = ?, version = ?, ollama = ?, problem = ? WHERE id = 1

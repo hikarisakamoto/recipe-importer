@@ -157,7 +157,7 @@ Worker requests are POSTs with `Authorization: Bearer <token>` (`RECIPE_INBOX_TO
 
 | Path | Request | Success |
 |---|---|---|
-| `/api/worker/heartbeat` | `version` (string), `ollama` (`up` or `down`), optional `problem` (string or null), optional `idle` (boolean, defaults to true) | `200` with `paused` and `due` booleans. Idle heartbeats recover stale claims. Check both flags before starting work: `due` means a job is due and no job is running, regardless of Pause. |
+| `/api/worker/heartbeat` | `version` (string), `ollama` (`up` or `down`), optional `problem` (string or null), optional `idle` (boolean, defaults to true) | `200` with `paused` and `due` booleans. An idle heartbeat, sent under the worker lock, immediately requeues any running claim without charging an attempt. Send `idle: false` while working. `due` means a job is due and no job is running, regardless of Pause. |
 | `/api/worker/claim` | `{}` | `200` with `id` (integer), `url` (canonical YouTube URL) and `claim_id` (string), or empty `204` if no claim is available |
 | `/api/worker/jobs/<id>/result` | `claim_id` and `outcome`: `imported` or `skipped` with `recipe_url` under `MEALIE_BASE_URL/`, or `failed` with `reason` | Empty `204`, including a retry of an accepted report for the same claim |
 

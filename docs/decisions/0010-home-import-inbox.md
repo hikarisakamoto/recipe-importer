@@ -48,8 +48,8 @@ its VRAM are needed for gaming or other work.
   worker lock prevents overlapping polls; the existing GPU lock serialises the import with manual imports.
   Retry a failed result report up to three times, five seconds apart.
 - After an import failure, requeue the job for 24 hours later; after three failed attempts, leave it `failed`
-  until manually retried. When an idle worker returns, the server requeues claims more than three hours old
-  immediately without charging an attempt. If publication succeeded before an interruption, the normal
+  until manually retried. The first idle heartbeat, sent after taking the single worker lock, requeues any
+  running claim immediately without charging an attempt. If publication succeeded before an interruption, the normal
   duplicate check can recover the recipe link on the next import.
 - **Pause / Resume** sets a server-side flag respected by the worker and claim endpoint. A running import can
   finish; no new job is claimed while paused. **Run now** makes every queued job due immediately without

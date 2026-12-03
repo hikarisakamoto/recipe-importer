@@ -205,17 +205,16 @@ def test_idle_heartbeat_recovers_orphan_without_charging_attempt(store, clock):
     record(store, store.claim(), "failed", reason="First attempt failed")
     clock.now += DAY
     abandoned = store.claim()
-    clock.now += 3 * 3600
-    assert not store.heartbeat("0.1.0", "up")["due"]
-    clock.now += 1
     assert not store.heartbeat("0.1.0", "up", idle=False)["due"]
+    assert job(store, job_id)["state"] == "running"
     assert store.heartbeat("0.1.0", "down")["due"]
     assert job(store, job_id)["state"] == "queued"
     assert job(store, job_id)["attempts"] == 1
     reclaimed = store.claim()
     assert reclaimed["id"] == job_id
-    with pytest.raises(InboxError, match="no longer current"):
+    with pytest.raises(InboxError, match="no longer current") as stale:
         record(store, abandoned, "imported", recipe_url=RECIPE)
+    assert stale.value.status == 409
     record(store, reclaimed, "skipped", recipe_url=RECIPE)
     assert job(store, job_id)["state"] == "done"
 
