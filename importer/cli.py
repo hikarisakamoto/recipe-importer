@@ -86,6 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
              "Mealie.",
     )
     import_parser.set_defaults(usage_error=import_parser.error)
+    commands.add_parser("inbox", help="Run the home inbox worker once and import jobs that are due.")
     publish_parser = commands.add_parser(
         "publish",
         help="Publish a saved recipe.json to Mealie without inference, e.g. to retry a failed import.",
@@ -114,9 +115,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Check, read-only, everything an import needs, and say what to fix.",
         description=(
             "Check the configuration, yt-dlp and Node.js, FFmpeg, whisper-cli and its models, Ollama and the "
-            "configured model, the GPU lock, the work root, the log location and Mealie with the token. One line per "
+            "configured model, the GPU lock, the work root, the log location, Mealie and the optional inbox. One line per "
             "check: OK, WARN (works, but see the advice) or FAIL; the exit status is 1 if any check fails. Nothing is "
-            "created, downloaded, pulled or loaded, and the log is not written; Ollama and Mealie are only read."
+            "created, downloaded, pulled or loaded, and the log is not written; remote services are only read."
         ),
     )
     commands.add_parser(
@@ -141,8 +142,10 @@ def main(argv: list[str] | None = None) -> int:
     urls = _import_urls(args) if args.command == "import" else []
     started = monotonic()
     # The diagnostics log (importer/logs.py) covers every command that does work; it never fails one.
-    with logs.file_logging(token=_configured_token()):
-        _LOG.info("Command started command=%s urls=%d", args.command, len(urls))
+    mealie_token, inbox_token = _configured_tokens()
+    with logs.file_logging(token=mealie_token, inbox_token=inbox_token):
+        if args.command != "inbox":
+            _LOG.info("Command started command=%s urls=%d", args.command, len(urls))
         status = _run_command(args, urls)
         _LOG.info("Command finished command=%s status=%d elapsed_s=%.3f", args.command, status, monotonic() - started)
     return status
@@ -165,6 +168,10 @@ def _import_urls(args: argparse.Namespace) -> list[str]:
 def _run_command(args: argparse.Namespace, urls: list[str]) -> int:
     if args.command == "import":
         return _run_imports(urls, keep_artifacts=args.keep_artifacts, force=args.force)
+    if args.command == "inbox":
+        from importer import inbox
+
+        return inbox.run()
     if args.command == "publish":
         return _run_publish(args.recipe_file, keep_artifacts=args.keep_artifacts)
     if args.command == "cleanup":
@@ -172,16 +179,17 @@ def _run_command(args: argparse.Namespace, urls: list[str]) -> int:
     return _run_storage()
 
 
-def _configured_token() -> str | None:
-    """The Mealie token, so the log can redact it; the command itself reports configuration errors."""
+def _configured_tokens() -> tuple[str | None, str | None]:
+    """Tokens for log redaction; the command itself reports configuration errors."""
     try:
-        return load_config().mealie_token
+        config = load_config()
     except ConfigError:
-        return None
+        return None, None
+    return config.mealie_token, config.inbox_token
 
 
 class _Terminated(Exception):
-    """SIGTERM interrupted an import or a publish."""
+    """SIGTERM interrupted an operation."""
 
 
 def _terminate(_signum: int, _frame: object) -> None:
@@ -433,9 +441,8 @@ def _import(input_url: str, *, keep_artifacts: bool, force: bool = False) -> _Im
                 if existing := _existing_recipes(url, config):
                     _LOG.info("Import skipped existing=%d", len(existing))
                     more = f" and {len(existing) - 1} more" if len(existing) > 1 else ""
-                    progress.message(
-                        f"recipe import: already in Mealie: {existing[0]}{more} (--force imports it again)."
-                    )
+                    display_url = _display(existing[0], config)
+                    progress.message(f"recipe import: already in Mealie: {display_url}{more} (--force imports it again).")
                     return _ImportResult(0, existing[0], skipped=True)
             with work_dir(config.work_root, video_id, keep_artifacts=keep_artifacts) as work:
                 usage.watch(work.path)
@@ -634,7 +641,7 @@ _DOCTOR_TIMEOUT = 10  # seconds for each tool or HTTP check
 def _run_doctor() -> int:
     """Check, read-only, what an import needs (PROJECT.md §13): one line each, and 1 if any check fails.
 
-    Nothing is created, downloaded, pulled or loaded. Ollama gets two GET requests, Mealie only GET /api/users/self.
+    Nothing is created, downloaded, pulled or loaded. Remote services receive only GET requests.
     """
     failed = False
 
@@ -647,7 +654,7 @@ def _run_doctor() -> int:
         config = load_config()
     except ConfigError as error:
         config = None
-        report("Configuration", "FAIL", f"{str(error).rstrip('.')}. Ollama, the work root and Mealie were not checked.")
+        report("Configuration", "FAIL", f"{str(error).rstrip('.')}. Dependent checks were skipped.")
     else:
         report("Configuration", *_doctor_config(config))
     report("yt-dlp", *_doctor_ytdlp())
@@ -662,6 +669,7 @@ def _run_doctor() -> int:
     if config is not None:
         for line in _doctor_mealie(config):
             report(*line)
+        report("Inbox", *_doctor_inbox(config))
     return int(failed)
 
 
@@ -677,7 +685,7 @@ def _doctor_config(config: Config) -> tuple[str, str]:
         return "OK", f"no env file at {config.env_file}, so the environment and defaults only; {settings}"
     if mode & 0o077:
         return "WARN", (
-            f"{config.env_file} can be read by other users and may hold the Mealie token; run: chmod 600 "
+            f"{config.env_file} can be read by other users and may hold tokens; run: chmod 600 "
             f"{shlex.quote(str(config.env_file))}; {settings}"
         )
     return "OK", f"{config.env_file}; {settings}"
@@ -851,6 +859,19 @@ def _mealie_version(url: str, version: str) -> tuple[str, str]:
     return "OK", f"{url} runs Mealie {version}"
 
 
+def _doctor_inbox(config: Config) -> tuple[str, str]:
+    from importer import inbox
+
+    token = "token set" if config.inbox_token else "token not set"
+    if not config.inbox_url:
+        return "WARN" if config.inbox_token else "OK", f"not configured (no RECIPE_INBOX_URL; {token})."
+    if not inbox.healthy(config.inbox_url):
+        return "FAIL", f"cannot reach GET /healthz (check RECIPE_INBOX_URL; {token})."
+    if not config.inbox_token:
+        return "WARN", "reachable, but token not set (RECIPE_INBOX_TOKEN)."
+    return "OK", "reachable, token set."
+
+
 def _tool_version(*command: str) -> str | None:
     """The first line a tool prints for its version, or None if it is missing, fails or prints nothing."""
     try:
@@ -869,8 +890,8 @@ _CLEANUP_LABELS = {
 
 
 def _display(text: str, config: Config | None) -> str:
-    if config is not None and config.mealie_token:
-        text = text.replace(config.mealie_token, "[redacted]")
+    if config is not None:
+        text = logs.redact_tokens(text, config.mealie_token, config.inbox_token)
     return " ".join(text.splitlines())
 
 

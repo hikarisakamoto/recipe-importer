@@ -35,6 +35,8 @@ def test_defaults_without_environment_or_file(env, tmp_path):
     config = load_config(env)
     assert config.mealie_url is None
     assert config.mealie_token is None
+    assert config.inbox_url is None and config.inbox_token is None
+    assert config.ollama_start == config.ollama_stop == ()
     assert config.ollama_url == DEFAULT_OLLAMA_URL
     assert config.ollama_model == DEFAULT_OLLAMA_MODEL
     assert config.work_root == tmp_path / "cache" / "recipe"
@@ -46,6 +48,34 @@ def test_defaults_without_environment_or_file(env, tmp_path):
         60, 512, 60, 2048
     )
     assert config.max_step_images == 10
+
+
+def test_inbox_settings_and_argument_quoting(env):
+    env.update(
+        RECIPE_INBOX_URL="https://inbox.example:9926/",
+        RECIPE_INBOX_TOKEN=TOKEN,
+        RECIPE_OLLAMA_START='launch "an argument" $LITERAL',
+        RECIPE_OLLAMA_STOP="stop --user",
+    )
+    config = load_config(env)
+    assert config.inbox_url == "https://inbox.example:9926"
+    assert config.inbox_token == TOKEN and TOKEN not in repr(config)
+    assert config.ollama_start == ("launch", "an argument", "$LITERAL")
+    assert config.ollama_stop == ("stop", "--user")
+
+
+@pytest.mark.parametrize("key,value", [
+    ("RECIPE_INBOX_URL", "ftp://inbox.example"),
+    ("RECIPE_INBOX_URL", "http://inbox.example/?sensitive"),
+    ("RECIPE_INBOX_URL", "http://user:password@inbox.example"),
+    ("RECIPE_INBOX_TOKEN", "invalid private token"),
+    ("RECIPE_OLLAMA_START", "launch 'unterminated"),
+])
+def test_invalid_inbox_settings_do_not_echo_values(env, key, value):
+    env[key] = value
+    with pytest.raises(ConfigError, match=key) as error:
+        load_config(env)
+    assert value not in str(error.value)
 
 
 def test_env_file_is_read(env):

@@ -32,16 +32,14 @@ def log_path() -> Path:
 
 
 class _Redact(logging.Filter):
-    def __init__(self, token: str | None) -> None:
+    def __init__(self, token: str | None, inbox_token: str | None) -> None:
         super().__init__()
-        self.token = token
+        self.tokens = (token, inbox_token)
 
     def filter(self, record: logging.LogRecord) -> logging.LogRecord:
         # Replace just the file handler's record so other logging handlers keep their own formatting.
         record = copy(record)
-        message = record.getMessage()
-        if self.token:
-            message = message.replace(self.token, "[redacted]")
+        message = redact_tokens(record.getMessage(), *self.tokens)
         # Discard everything after the header label, including folded lines and reprs of arbitrary auth schemes.
         message = _AUTHORIZATION.sub("Authorization: [redacted]", message)
         message = _URL.sub("[url]", message)
@@ -49,6 +47,13 @@ class _Redact(logging.Filter):
         record.args = ()
         record.exc_info = record.exc_text = record.stack_info = None
         return record
+
+
+def redact_tokens(text: str, *tokens: str | None) -> str:
+    secrets = sorted({token for token in tokens if token}, key=len, reverse=True)
+    if secrets:
+        text = re.sub("|".join(map(re.escape, secrets)), "[redacted]", text)
+    return text
 
 
 class _RotatingHandler(RotatingFileHandler):
@@ -86,7 +91,7 @@ class _RotatingHandler(RotatingFileHandler):
 
 
 @contextmanager
-def file_logging(*, token: str | None) -> Iterator[None]:
+def file_logging(*, token: str | None, inbox_token: str | None = None) -> Iterator[None]:
     """Write importer events for one CLI invocation; do not capture third-party HTTP or tool logs.
 
     Never fails because of the log itself: without a usable log directory the block runs without a log.
@@ -103,7 +108,7 @@ def file_logging(*, token: str | None) -> Iterator[None]:
         return
     handler = _RotatingHandler(path, maxBytes=MAX_LOG_BYTES, backupCount=BACKUP_COUNT, encoding="ascii", delay=True)
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    handler.addFilter(_Redact(token))
+    handler.addFilter(_Redact(token, inbox_token))
     logger = logging.getLogger("importer")
     previous_level = logger.level
     logger.setLevel(logging.INFO)

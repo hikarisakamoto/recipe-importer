@@ -146,8 +146,12 @@ chmod 600 ~/.config/recipe/importer.env   # then edit it
 |---|---|---|
 | `RECIPE_MEALIE_URL` | none | Mealie base URL as reached from the main computer |
 | `RECIPE_MEALIE_TOKEN` | none | API token of the dedicated non-admin importer user (secret, never logged) |
+| `RECIPE_INBOX_URL` | none | Home inbox HTTP(S) base URL, required for `recipe inbox` (e.g. `http://<homelab-ip>:9926`) |
+| `RECIPE_INBOX_TOKEN` | none | Secret matching the HomeLab's `INBOX_WORKER_TOKEN`, required for `recipe inbox` |
 | `RECIPE_OLLAMA_URL` | `http://127.0.0.1:11434` | Local Ollama server |
 | `RECIPE_OLLAMA_MODEL` | `gemma4:12b` | Model ([ADR 0004](docs/decisions/0004-model-and-inference-settings.md)) |
+| `RECIPE_OLLAMA_START` | none | Optional command the inbox worker runs if Ollama is down and a job is due (arguments, no shell) |
+| `RECIPE_OLLAMA_STOP` | none | Optional command the inbox worker runs on exit if it started Ollama (arguments, no shell) |
 | `RECIPE_WORK_ROOT` | `$XDG_CACHE_HOME/recipe` (`~/.cache/recipe`) | Managed area for temporary import directories (absolute path, `~` allowed) |
 | `RECIPE_RETENTION_DAYS` | `7` | Days before `recipe cleanup` removes a retained import directory (0–3650) |
 | `RECIPE_MAX_VIDEO_MINUTES` | `60` | Longest video to import (1–60) |
@@ -262,7 +266,7 @@ new links from `MEALIE_BASE_URL`.
 
 ## Import a recipe
 
-Ollama must be running with the configured model ([Install](#install)); `recipe` does not start it.
+For `recipe import`, Ollama must already be running with the configured model ([Install](#install)).
 
 ```bash
 recipe import 'https://www.youtube.com/watch?v=VIDEO_ID'
@@ -270,6 +274,7 @@ recipe import 'https://www.youtube.com/watch?v=VIDEO_ID' --keep-artifacts
 recipe import 'https://www.youtube.com/watch?v=VIDEO_ID' --force   # even if Mealie already has it
 recipe import 'https://youtu.be/VIDEO_ID_1' 'https://youtu.be/VIDEO_ID_2'
 recipe import --file urls.txt     # one URL per line; blank lines and lines starting with # are skipped
+recipe inbox                      # run the optional home inbox worker once and import due jobs
 ```
 
 If Mealie already has a recipe from the video (same canonical YouTube URL as its source), the import is skipped

@@ -41,7 +41,7 @@ def test_help_exits_zero(capsys):
     out = capsys.readouterr().out
     assert out.startswith("usage: recipe")
     assert "RECIPE_MEALIE_TOKEN" in out
-    assert "{import,publish,cleanup,doctor,storage}" in out
+    assert "{import,inbox,publish,cleanup,doctor,storage}" in out
 
 
 def test_version(capsys):
@@ -553,6 +553,7 @@ def doctor_lines(state):
         "Log": f"OK    Log: {tmp / 'state' / 'recipe' / 'importer.log'} (the first command creates it)",
         "Mealie": "OK    Mealie: http://mealie.test runs Mealie v3.31.0",
         "Mealie user": "OK    Mealie user: the token works; non-admin user in group home who may organize group data",
+        "Inbox": "OK    Inbox: not configured (no RECIPE_INBOX_URL; token not set).",
     }
 
 
@@ -576,12 +577,12 @@ def unwritable(path):
 DOCTOR_PROBLEMS = {  # id: (change to the passing setup, check, its line); {tmp}, {env_file}, {models} are filled in
     "invalid-setting": (
         lambda d: d.env.update(RECIPE_MAX_FRAMES="61"), "Configuration",
-        "FAIL  Configuration: RECIPE_MAX_FRAMES must be a whole number of frames from 1 to 60. Ollama, the work root "
-        "and Mealie were not checked.",
+        "FAIL  Configuration: RECIPE_MAX_FRAMES must be a whole number of frames from 1 to 60. "
+        "Dependent checks were skipped.",
     ),
     "env-file-readable-by-others": (
         lambda d: d.env_file.chmod(0o644), "Configuration",
-        "WARN  Configuration: {env_file} can be read by other users and may hold the Mealie token; run: chmod 600 "
+        "WARN  Configuration: {env_file} can be read by other users and may hold tokens; run: chmod 600 "
         "{env_file}; limits 60 min of video, 512 MiB download, 60 frames, 2048 MiB temp disk, 10 step pictures; "
         "retention 7 days",
     ),
@@ -727,7 +728,7 @@ def test_doctor_reports_each_problem_and_what_to_do(doctor, capsys, problem):
     if problem in ("mealie-not-configured", "mealie-down"):  # Mealie did not answer: its user is not checked
         del expected["Mealie user"]
     if check == "Configuration" and line.startswith("FAIL"):  # the checks that need it are skipped
-        for skipped in ("Ollama", "Work root", "Mealie", "Mealie user"):
+        for skipped in ("Ollama", "Work root", "Mealie", "Mealie user", "Inbox"):
             del expected[skipped]
         expected["Whisper"] = (
             "OK    Whisper: whisper-cli at /usr/bin/whisper-cli; its models need a valid configuration to be checked"

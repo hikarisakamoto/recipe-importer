@@ -6,13 +6,14 @@ The env file lives outside the repository, by default ``$XDG_CONFIG_HOME/recipe/
 (``~/.config/recipe/importer.env``); ``RECIPE_ENV_FILE`` points at another one. Its format is one ``KEY=VALUE`` per
 line, whole-line ``#`` comments, an optional ``export`` prefix and optional surrounding quotes; nothing is expanded.
 
-Secrets: the Mealie token is left out of ``repr()``, and error messages name a setting but never echo its value.
+Secrets: both tokens are left out of ``repr()``, and error messages name a setting but never echo its value.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,8 +25,12 @@ ENV_FILE_VAR = "RECIPE_ENV_FILE"
 ENV_VARS = {
     "mealie_url": "RECIPE_MEALIE_URL",
     "mealie_token": "RECIPE_MEALIE_TOKEN",
+    "inbox_url": "RECIPE_INBOX_URL",
+    "inbox_token": "RECIPE_INBOX_TOKEN",
     "ollama_url": "RECIPE_OLLAMA_URL",
     "ollama_model": "RECIPE_OLLAMA_MODEL",
+    "ollama_start": "RECIPE_OLLAMA_START",
+    "ollama_stop": "RECIPE_OLLAMA_STOP",
     "work_root": "RECIPE_WORK_ROOT",
     "retention_days": "RECIPE_RETENTION_DAYS",
     "max_video_minutes": "RECIPE_MAX_VIDEO_MINUTES",
@@ -74,6 +79,10 @@ class Config:
     max_frames: int = LIMITS["max_frames"][1]
     max_temp_disk_mb: int = LIMITS["max_temp_disk_mb"][1]  # MiB, the estimated peak of one import's work directory
     max_step_images: int = LIMITS["max_step_images"][1]  # pictures published in a recipe's steps, besides the cover
+    inbox_url: str | None = None
+    inbox_token: str | None = field(default=None, repr=False)
+    ollama_start: tuple[str, ...] = ()
+    ollama_stop: tuple[str, ...] = ()
 
     def require(self, *names: str) -> None:
         """Raise ConfigError listing every named setting that is not set, e.g. require("mealie_token")."""
@@ -97,13 +106,21 @@ def load_config(environ: Mapping[str, str] | None = None) -> Config:
         return _get(env, var) or _get(file_values, var)
 
     mealie_url = value("mealie_url")
+    inbox_url = value("inbox_url")
+    inbox_token = value("inbox_token")
+    if inbox_token is not None and not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", inbox_token):
+        raise ConfigError("RECIPE_INBOX_TOKEN must be a valid Bearer token.")
     work_root = value("work_root")
     retention_days = value("retention_days")
     return Config(
         mealie_url=_http_url("mealie_url", mealie_url) if mealie_url else None,
         mealie_token=value("mealie_token"),
+        inbox_url=_inbox_base(inbox_url) if inbox_url else None,
+        inbox_token=inbox_token,
         ollama_url=_http_url("ollama_url", value("ollama_url") or DEFAULT_OLLAMA_URL),
         ollama_model=value("ollama_model") or DEFAULT_OLLAMA_MODEL,
+        ollama_start=_command("ollama_start", value("ollama_start")),
+        ollama_stop=_command("ollama_stop", value("ollama_stop")),
         work_root=(
             _absolute_path("work_root", work_root)
             if work_root
@@ -185,6 +202,25 @@ def _http_url(name: str, value: str) -> str:
     if parts.username is not None:
         raise ConfigError(f"{var} must not include a username or password")
     return value.rstrip("/")
+
+
+def _inbox_base(value: str) -> str:
+    url = _http_url("inbox_url", value)
+    if any(char in url for char in "\\?#"):
+        raise ConfigError("RECIPE_INBOX_URL must be a base URL without a query or fragment.")
+    return url
+
+
+def _command(name: str, value: str | None) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    try:
+        args = tuple(shlex.split(value))
+        if args and args[0] and not any("\0" in arg for arg in args):
+            return args
+    except ValueError:
+        pass
+    raise ConfigError(f"{ENV_VARS[name]} must be a command with valid shell-style quoting.")
 
 
 def _whole_number(name: str, value: str, low: int, high: int, unit: str) -> int:

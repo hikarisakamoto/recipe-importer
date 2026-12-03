@@ -211,19 +211,23 @@ def server_version(config: Config, *, transport: httpx.BaseTransport | None = No
     return version.strip()
 
 
-def importer_user(config: Config, *, transport: httpx.BaseTransport | None = None) -> ImporterUser:
+def importer_user(
+    config: Config, *, transport: httpx.BaseTransport | None = None, timeout: float | httpx.Timeout = _TIMEOUT,
+) -> ImporterUser:
     """The Mealie user of the token, read with ``GET /api/users/self`` and nothing else. Raises MealieError."""
     config.require("mealie_url", "mealie_token")
-    with _client(config, transport) as client:
+    with _client(config, transport, timeout=timeout) as client:
         user = _Publisher(client).user()
     return ImporterUser(_group(user), user.get("admin") is True, user.get("canOrganize") is True)
 
 
-def _client(config: Config, transport: httpx.BaseTransport | None) -> httpx.Client:
+def _client(
+    config: Config, transport: httpx.BaseTransport | None, *, timeout: float | httpx.Timeout = _TIMEOUT,
+) -> httpx.Client:
     return httpx.Client(
         base_url=config.mealie_url,
         headers={"Authorization": f"Bearer {config.mealie_token}", "Accept": "application/json"},
-        timeout=_TIMEOUT,
+        timeout=timeout,
         transport=transport,
     )
 
