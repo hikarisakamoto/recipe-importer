@@ -2689,3 +2689,71 @@ conversion remained one row. The curry draft's pre-existing split of
 validators, with 91 ingredient rows, 87 steps and 27 warnings in total.
 
 The full suite passed on Python 3.14.8 and 3.12.16 (1,448 tests each).
+
+## Unsupported inferences in sparse Shorts (2026-12-03, recipe-822.7)
+
+Recreated the source inputs and ran the current frame and recipe stages with
+`gemma4:12b`, seed 42, and the shared GPU lock. Inspected both the sent evidence
+and the draft, before validation. No recipes were published.
+
+- **Strawberry (`5hOnPVx-lnw`):** The title and its hashtags name strawberries;
+  the description is empty, no creator comment was supplied, and the English
+  transcript has four short lines with reactions and a baked Alaska comparison,
+  no wine or yogurt. In the actual opening frame the presenter holds a
+  strawberry and a fork; frame analysis instead reported a glass of white wine
+  at 0 s. At 2–10 s it repeatedly called the topping yogurt; at 2 s it also said
+  that the partially obscured label appeared to be in another script or
+  language. The jar actually reads “Marshmallow Fluff” in mirrored English.
+  The presenter dips the strawberry in the jar and torches the coating
+  (the flame is visible in the 10–12 s frames). The frame descriptions missed
+  the torch and misidentified the fork as a spoon. Synthesis kept strawberry,
+  yogurt and white wine with null amounts and null `originalText`, then wrote
+  two steps to scoop and combine yogurt. Neither the old mint nor the
+  cream-pouring step recurred. The validator kept all rows and steps; its
+  quantity warnings do not question ingredient identity.
+- **Fettuccine (`gv_CPqTrlaY`):** Frame analysis still called the 10 s frame
+  “sautéing sliced onions and garlic” and repeatedly named “cream sauce.”
+  The recipe used the pinned creator comment and kept 16 rows and all eight
+  ordered actions. The garlic step contains no onion, and milk, stock, heavy
+  cream and Parmesan are named separately instead of a premade cream sauce.
+  The comment resolves the frame-only guesses in this example.
+
+An ingredient-name check against the sent evidence would accept both
+Strawberry errors: the evidence already contains those names. Checking against
+text alone, or requiring `originalText`, would also flag real ingredients
+that are only identifiable on screen. Checking the finished method would
+miss yogurt, which the draft uses in both steps. None of these checks can
+tell that the visual labels are wrong.
+
+Single-sentence prompt trials on the same Strawberry input:
+
+| Trial | Ingredient rows | Steps | Result against the footage |
+|---|---|---:|---|
+| Current | Strawberry, yogurt, white wine | 2 | Correct fruit and rough dipping action; wrong topping and wine; no torch |
+| Require a clearly identified visual ingredient shown being used | Strawberry, yogurt | 2 | Removed wine, but still called the topping yogurt in the list and both steps |
+| Ask frame analysis to read mirrored labels, name only foods visibly used, and describe tools at work | Strawberry, yogurt, mint | 2 | Still reported wine at 0 s, still called the topping yogurt, and introduced mint at 10 s; no torch |
+| Omit visually held items and flag unreadable packaging explicitly | Not published | 0 | Draft rejected by the existing no-steps check; lost even the partial dipping action |
+
+Neither source matching nor the prompt trials met the acceptance criteria. The
+importer and prompts are unchanged. Revalidating the eight saved Shorts
+controls produced identical recipes:
+
+| Short | Ingredient rows | Steps | Warnings |
+|---|---:|---:|---:|
+| Soup | 24 | 21 | 20 |
+| Stir-fry | 13 | 5 | 1 |
+| Chickpea curry | 21 | 6 | 3 |
+| Curau | 6 | 6 | 3 |
+| Egg | 4 | 6 | 5 |
+| Strawberry | 3 | 2 | 4 |
+| Pastry | 2 | 6 | 2 |
+| Fettuccine | 16 | 8 | 3 |
+
+The seven-long replay was skipped because no publication behavior changed.
+The full suite, including the pinned narrated prompt check, passed on
+Python 3.14.8 and 3.12.16 (1,448 tests each).
+
+The remaining decision is whether to route sparse, visually inferred recipes
+to manual review, or continue automatic import and first investigate better
+visual evidence for mirrored labels and short actions. Only the latter can
+recover the correct topping and torching without manual input.
