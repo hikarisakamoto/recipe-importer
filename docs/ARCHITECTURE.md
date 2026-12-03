@@ -150,6 +150,21 @@ admin warns). It exits 1 if a check fails and writes nothing, not even the log.
    GPU lock and reports the result. Run now makes queued jobs due; failed attempts back off by one day.
    See [ADR 0010](decisions/0010-home-import-inbox.md) for retry and recovery rules.
 
+### Inbox worker API
+
+Worker requests are POSTs with `Authorization: Bearer <token>` (`RECIPE_INBOX_TOKEN` on the PC,
+`INBOX_WORKER_TOKEN` on the HomeLab) and an `application/json` object of at most 4 KiB.
+
+| Path | Request | Success |
+|---|---|---|
+| `/api/worker/heartbeat` | `version` (string), `ollama` (`up` or `down`), optional `problem` (string or null), optional `idle` (boolean, defaults to true) | `200` with `paused` and `due` booleans. Idle heartbeats recover stale claims. Check both flags before starting work: `due` means a job is due and no job is running, regardless of Pause. |
+| `/api/worker/claim` | `{}` | `200` with `id` (integer), `url` (canonical YouTube URL) and `claim_id` (string), or empty `204` if no claim is available |
+| `/api/worker/jobs/<id>/result` | `claim_id` and `outcome`: `imported` or `skipped` with `recipe_url` under `MEALIE_BASE_URL/`, or `failed` with `reason` | Empty `204`, including a retry of an accepted report for the same claim |
+
+Empty errors: `400` invalid request, `401` invalid or missing token, `404` unknown path or job, `405`
+unsupported method, `408` body timeout, `409` stale claim, `413` body too large, `415` wrong media type,
+`503` store unavailable. `GET /healthz` is unauthenticated, read-only and returns an empty `200`.
+
 ## 4. Recipe contract
 
 The importer owns a small versioned recipe format (`schemaVersion: 1`), independent of Mealie and of the model,
