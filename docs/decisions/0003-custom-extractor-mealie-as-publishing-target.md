@@ -56,6 +56,9 @@ What the native import does, per source review of v3.31.0 (verified by an indepe
 
 ## Consequences
 
+Superseded in part by [ADR 0010](0010-home-import-inbox.md): the home import inbox has a small web UI and its
+own queue database. Mealie remains the recipe library and passive publishing target.
+
 - Custom code is limited to the extraction glue and a small Mealie client; no web UI, database or image service.
 - Mealie works identically whether the main computer is on or off; imports only run when it is on.
 - Hero images are uploaded as high-quality JPEG/PNG (no own WebP step, to avoid double lossy compression). Step images

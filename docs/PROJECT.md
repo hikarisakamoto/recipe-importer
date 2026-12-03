@@ -77,6 +77,9 @@ The HomeLab must remain fully usable when the main computer is offline.
 
 Verify the licences and capabilities of selected software using official documentation and repositories.
 
+2026-12-02 — [ADR 0010](decisions/0010-home-import-inbox.md) establishes the need for one additional
+persistent service: the HomeLab inbox keeps submissions available while the main PC is off.
+
 ## 4. Mandatory development workflow — Beads
 
 Use Beads as the authoritative development task tracker.
@@ -964,6 +967,10 @@ Neither Beads nor an autonomous coding agent should be necessary to operate the 
 
 Do not introduce authentication systems or reverse proxies unless necessary.
 
+2026-12-02 — [ADR 0010](decisions/0010-home-import-inbox.md) adds a LAN-only inbox port. The page has no
+login; browser actions use CSRF and Origin checks, and the worker API requires a separate Bearer token.
+The main PC has no inbound port. The inbox has no Mealie credentials.
+
 ## 16. Implementation language
 
 Evaluate Python and C#.
@@ -1121,6 +1128,10 @@ Do not implement every optional feature before the vertical slice works.
 
 Track future increments in Beads without allowing them to expand the initial implementation scope.
 
+2026-12-02 — [ADR 0010](decisions/0010-home-import-inbox.md) brings mobile submission and automatic job
+polling into scope through a small inbox page and a one-shot PC worker on a user timer. It replaces the
+deferred persistent-worker proposal. A custom frontend for the recipe library remains out of scope.
+
 ## 20. Explicitly avoid
 
 - Kubernetes.
@@ -1142,6 +1153,9 @@ Track future increments in Beads without allowing them to expand the initial imp
 - Agent-specific project memory as the only source of truth.
 - Mandatory external development tracking services.
 - Building a custom agent orchestration system around Beads.
+
+2026-12-02 — [ADR 0010](decisions/0010-home-import-inbox.md) allows a small server-rendered inbox page
+with its own queue SQLite database alongside Mealie. The PC uses a timer, with no always-running custom worker.
 
 ## 21. Expected agent behavior
 
