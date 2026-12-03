@@ -532,6 +532,41 @@ def _stated_numbers(tokens: Sequence[str]) -> set[float]:
     return values
 
 
+_INGREDIENT_ROW = re.compile(r"^\s*(?:ingredients\s*:?\s*|[•*;]\s*|[-–]\s*)(?:[-–]\s*)?(?=\d)", re.I)
+_INGREDIENT_BOUNDARY = re.compile(r"\r?\n|(?=[•*;])")
+_ATTACHED_LIST_DASH = re.compile(r"(?<![^\s•*;:])[-–](?=\d)")
+
+
+def _quantity_evidence(text: str, ingredient_starts: set[str]) -> str:
+    if not _ATTACHED_LIST_DASH.search(text):
+        return comparable(text)
+
+    def amount_first(text: str) -> bool:
+        tokens = comparable(text).split(maxsplit=3)
+        if len(tokens) < 2 or (len(tokens) > 2 and tokens[2].lstrip("-")[:1].isdigit()):
+            return False
+        word = tokens[1]
+        return (
+            word in ingredient_starts or word.removesuffix("s") in _MEASURE_WORDS
+            or word.removesuffix("es") in _MEASURE_WORDS
+        )
+
+    def without_list_dash(line: str) -> str:
+        row = _INGREDIENT_ROW.match(line)
+        if not row or not amount_first(line[row.end():]):
+            return line
+
+        def replace(dash: re.Match[str]) -> str:
+            # A measurement or ingredient name makes this look like a list item. Leave range dashes alone.
+            if not line[:dash.start()].rstrip()[-1:].isdigit() and amount_first(line[dash.end():]):
+                return " "
+            return dash[0]
+
+        return _ATTACHED_LIST_DASH.sub(replace, line)
+
+    return comparable(" ".join(map(without_list_dash, _INGREDIENT_BOUNDARY.split(text))))
+
+
 def _evidence_warnings(ingredients: Sequence[Ingredient], sent_evidence: Sequence[str]) -> list[str]:
     """Warnings for quantities that their source wording does not support (docs/ARCHITECTURE.md §4).
 
@@ -539,17 +574,25 @@ def _evidence_warnings(ingredients: Sequence[Ingredient], sent_evidence: Sequenc
     a text synthesis sent, and that states the quantity (a range by its lower bound) and the unit (as written or a
     known synonym). Values never change: the warning only asks to check them.
     """
-    sent = [f" {comparable(text)} " for text in sent_evidence]
+    ingredient_starts = _MEASURE_WORDS | {
+        words[0] for ingredient in ingredients if (words := comparable(ingredient.name).split())
+    }
+    sent = [f" {_quantity_evidence(text, ingredient_starts)} " for text in sent_evidence]
     warnings = []
     for ingredient in ingredients:
         if ingredient.quantity is None:
             continue
-        name, original = ingredient.name.strip(), " ".join((ingredient.original_text or "").split())
-        quoted = comparable(original)
+        name, original = ingredient.name.strip(), ingredient.original_text or ""
+        quoted = _quantity_evidence(original, ingredient_starts)
+        original = " ".join(original.split())
+        in_evidence = any(f" {quoted} " in text for text in sent)
+        if not in_evidence:
+            quoted = comparable(original)
+            in_evidence = any(f" {quoted} " in text for text in sent)
         if not quoted:
             warnings.append(f"Check the quantity of {name}: no source wording was given for it.")
             continue
-        if not any(f" {quoted} " in text for text in sent):
+        if not in_evidence:
             warnings.append(f'Check the quantity of {name}: its source wording "{original}" is not in the video '
                             "evidence.")
             continue

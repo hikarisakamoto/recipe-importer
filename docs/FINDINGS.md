@@ -2526,3 +2526,15 @@ recipe timings include reloading the recipe model after the cached frame
 replay, so the timing difference does not measure a change to the long path.
 The replay checked every `analysing the frames, batch k of m` progress update
 on both sides. The full suite passed 1,324 tests on Python 3.14 and 3.12.
+
+## Attached ingredient bullets in quantity evidence (2026-12-03, recipe-822.9)
+
+The quantity evidence check treats a dash attached to an amount as a bullet
+when the row is shaped like an ingredient list. The original source and
+recipe text stay unchanged, and the same amount, range and unit checks
+still apply.
+
+The Fettuccine replay inputs had been removed. On a synthetic reconstruction
+of seven attached-bullet ingredient rows and one paraphrased butter instruction,
+quantity-evidence warnings fell from 8 to 1. The remaining warning correctly
+flags the paraphrased instruction because it does not match the source wording.

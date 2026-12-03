@@ -358,6 +358,68 @@ def first_ingredient(name, quantity, unit, original_text):
     return data
 
 
+@pytest.mark.parametrize(("evidence", "quote"), [
+    ("-250 g pasta\n-1 tbsp oil", "250 g pasta"),
+    ("Side dishes\n  -250 g pasta", "-250 g pasta"),
+    ("- 250 g pasta", "- 250 g pasta"),
+    ("–250 g pasta", "–250 g pasta"),
+    ("•250 g pasta", "•250 g pasta"),
+    ("Pasta quantities •-250 g pasta", "250 g pasta"),
+    ("Ingredients: -250 g pasta", "-250 g pasta"),
+    ("Ingredients: 1 tbsp oil -250 g pasta", "250 g pasta"),
+])
+def test_ingredient_list_markers_support_positive_quantities(evidence, quote):
+    data = first_ingredient("pasta", 250, "g", quote)
+    checked = validate(data, sent_evidence=(*SENT_EVIDENCE, evidence))
+    assert evidence_warnings(checked) == [SPRING_ONION]
+    assert checked.ingredients == validate(data).ingredients
+
+
+def test_attached_bullet_before_ingredient_count():
+    data = first_ingredient("chicken breasts", 2, None, "2 chicken breasts")
+    checked = validate(data, sent_evidence=(*SENT_EVIDENCE, "-2 chicken breasts"))
+    assert evidence_warnings(checked) == [SPRING_ONION]
+
+
+@pytest.mark.parametrize(("evidence", "quote"), [
+    ("-18 °C", "18 °C"),
+    ("Chill at -18 °C.", "18 °C"),
+    ("-5 + 2 = -3", "5 + 2"),
+    ("-5 g + 2 g", "5 g + 2 g"),
+    ("The calculation starts at -5 and adds 2.", "5 and adds 2"),
+    ("The net weight changed by -5 g of pasta.", "5 g of pasta"),
+    ("250 g of pasta was reduced by -5 g.", "5 g"),
+])
+def test_signed_numbers_do_not_support_positive_quantities(evidence, quote):
+    data = first_ingredient("pasta", float(quote.split()[0]), None, quote)
+    checked = validate(data, sent_evidence=(*SENT_EVIDENCE, evidence))
+    assert evidence_warnings(checked) == [
+        f'Check the quantity of pasta: its source wording "{quote}" is not in the video evidence.', SPRING_ONION,
+    ]
+
+
+def test_quoted_negative_weight_in_prose_still_fails_the_quantity_check():
+    quote = "-5 g of pasta"
+    checked = validate(
+        first_ingredient("pasta", 5, "g", quote),
+        sent_evidence=(*SENT_EVIDENCE, f"The net weight changed by {quote}."),
+    )
+    assert evidence_warnings(checked) == [
+        'Check the quantity of pasta: 5 is not in its source wording "-5 g of pasta".', SPRING_ONION,
+    ]
+
+
+@pytest.mark.parametrize("evidence", ["-2-3 cloves garlic", "-2 - 3 cloves garlic", "-2 -3 cloves garlic"])
+def test_list_marker_preserves_range_and_unit_checks(evidence):
+    quote = "2-3 cloves garlic"
+    checked = validate(first_ingredient("garlic", 2, "clove", quote), sent_evidence=(*SENT_EVIDENCE, evidence))
+    assert evidence_warnings(checked) == [SPRING_ONION]
+    checked = validate(first_ingredient("garlic", 3, "cup", quote), sent_evidence=(*SENT_EVIDENCE, evidence))
+    assert evidence_warnings(checked) == [
+        'Check the quantity of garlic: 3 and "cup" are not in its source wording "2-3 cloves garlic".', SPRING_ONION,
+    ]
+
+
 @pytest.mark.parametrize(("original_text", "quantity", "unit"), [
     # English number words
     ("one pound of chicken thighs", 1, "lb"),
