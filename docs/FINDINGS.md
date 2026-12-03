@@ -2856,3 +2856,64 @@ The forced call and its sole retry sent identical messages and both reported 21,
 prompt tokens, leaving 3,406 tokens of headroom after the larger reserve. Both complete
 drafts passed validation, though their ingredient and step counts differed. The
 ordinary run needed no recipe retry. Nothing was published.
+
+## Kingfish Short: caption-gated metadata-language retry (2026-12-03, recipe-822.11)
+
+The owner approved one full decode in the supported metadata language when
+at least one language probe contains Silero speech, both probes are below
+0.60 or VAD-negative, and a matching original ASR track downloads and parses
+with speech text. The retry uses the same VAD model and settings as the
+ordinary decode. ADR 0005 retains the existing separate role of automatic
+captions as cross-check evidence when Whisper succeeds.
+
+The live A/B replay used the importer's existing metadata, caption, video,
+16 kHz mono WAV, and transcription path. Both arms used the same inputs;
+the baseline passed no caption eligibility to Whisper, reproducing the
+former language gate. Tools: yt-dlp 2026.11.23, FFmpeg n9.0.2, whisper.cpp
+1.9.5-dev, and the verified pinned turbo and Silero models. The shared GPU
+lock covered all Whisper runs. No synthesis or publication.
+
+Kingfish (`-N0BW1taFD0`) reproduced the original early exit. The first
+probe found 11 VAD segments and guessed `en` (0.121854); the centered
+probe found seven and guessed `gu` (0.139695). The `mr` metadata and 43
+parsed lines from `mr-orig` allowed exactly one `mr` decode. Full-audio
+VAD found 46 segments; Whisper returned 12 transcript segments spanning
+0.07–180.07 s. The language-disagreement warning remained. The warning
+that Whisper heard no speech was no longer applicable; the 43 caption
+lines were returned separately.
+
+The recovered narration describes fish preparation and marinating, frying
+chopped onion, adding the fish to the pan, and finishing with coriander.
+Separate 15 s decodes of the source audio (fixed `mr`, no VAD, for
+comparison only), timed original captions, and video frames corroborate
+those actions. The short audio decodes use the same Whisper model, so
+this comparison is not an independent human transcription. The
+timings are useful for locating some sections, but not reliable as
+per-step links: the 31.34–89.00 s span contains the onion instruction,
+while the onion goes into the pan at about 58 s (roughly 27 s after the
+segment start). The fish-addition line starts at 121.10 s, close to the
+visible addition at about 120–122 s. The 123.61–173.50 s span contains the
+coriander instruction, while the garnish is visible at about 160 s
+(roughly 36 s after the segment start). Some words and quantities remain
+unclear; recovery is sufficient to identify actions, not to verify exact
+quantities from the retry alone.
+
+| Control | Metadata / parsed original ASR lines | First / centered language probes | Baseline vs. retry |
+|---|---|---|---|
+| Chocolate pastry sticks `x-RcY7Z9aio` | none / 0 | both VAD-negative | Both empty; no full decode. |
+| Chicken stir-fry `lxt-mNouhSM` | `en-US` / 24 | `en` 0.999849 / `en` 0.999794 | Identical English transcript (21 segments), captions and warnings. |
+| Curau `kL8VwzRQDVg` | `pt-BR` / 22 | `pt` 0.999492 / `pt` 0.999563 | Identical Portuguese transcript (9 segments), captions and warnings. |
+| Crazy Frog, *Axel F* `k85mRPqvMbE` | `bg` / 7 | `en` 0.988591 / VAD-negative | Identical: the existing path decodes in `bg`, warns of the mismatch, and emits one segment of rhythmic vocalizations (0.55–14.11 s), with separate captions. The new retry does not run. |
+| Darude, *Sandstorm* `y6120QOlsfU` | `es` / 10 | both VAD-negative | Both empty; no full decode. The same warning that Whisper heard no speech despite caption text remains, and captions are not returned as evidence. |
+
+The pastry and captioned instrumental controls stayed empty. The
+speech-like music example exposed an existing false-speech result on
+both arms. Neither music sample exercised the new decode branch:
+*Axel F* had a confident probe and *Sandstorm* had no VAD-positive
+probe. The live replay therefore found no change on these controls,
+but does not establish the rate of false speech on music that meets
+all three retry conditions. Unit tests cover the gate and verify
+that a VAD-negative full decode stays empty and decode errors still
+propagate.
+
+Follow-up `recipe-822.13` tracks the remaining negative-control gap.
