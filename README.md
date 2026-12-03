@@ -7,7 +7,7 @@ library. It combines captions or local transcription with video frames using Oll
 publishes ingredients, instructions, links to video timestamps, and pictures when available. Mealie stays usable
 when the computer doing the imports is off.
 
-**Status:** Implementation phases 0–3 are complete. First release: **v0.1.0**. License: **MIT**.
+**Version:** [v0.2.0](https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.2.0). License: **MIT**.
 See [known limitations and verification results](docs/FINDINGS.md#final-end-to-end-verification-2026-12-02-recipe-i8j7).
 
 ## Quick start
@@ -299,8 +299,9 @@ without counting a failure. Failed jobs retry once a day, up to three attempts t
    The stop command runs when the worker attempted the start. With the local-ai example, that also stops Ollama
    for Open WebUI if you started using it during the inbox run.
 
-2. From a checkout or release source tree, copy the user units. The service uses `~/.local/bin/recipe`, the default
-   location for the `uv tool install` instructions above. Adjust the copied `ExecStart` if you installed elsewhere.
+2. From a checkout of the release tag or its GitHub-generated source archive, copy the user units.
+   The service uses `~/.local/bin/recipe`, the default location for `uv tool install` above.
+   Adjust the copied `ExecStart` if you installed elsewhere.
    The worker reads its own config file; put secrets there, not in the service unit.
 
    ```bash

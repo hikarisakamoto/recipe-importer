@@ -108,8 +108,9 @@ the inbox and publishes to Mealie. The inbox has no Mealie credentials and keeps
 
 ### First start
 
-1. Copy `deployment/compose.yaml` and `deployment/backup.sh` from the release to `~/recipe-mealie/`. Add the
-   inbox settings from `deployment/.env.example` to the existing private `.env`:
+1. Copy `deployment/compose.yaml` and `deployment/backup.sh` from a checkout of the release tag or its
+   GitHub-generated source archive to `~/recipe-mealie/`. Add the inbox settings from `deployment/.env.example`
+   to the existing private `.env`:
    - `MEALIE_BIND_ADDR` selects the interface for both services. `INBOX_PORT` defaults to `9926`.
    - `INBOX_ALLOWED_HOSTS` is required. List the exact Host values the browsers and PC worker will use,
      separated by commas: e.g. `<homelab-ip>:9926,homelab.local:9926`. Include the published port if it is
