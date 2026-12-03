@@ -2270,3 +2270,108 @@ wall-time differences between caps on the same page do not establish a speed ran
   gates, diagnose those outcomes as empty recipe evidence rather than a failed
   import, or forward raw diagnostics. These cases are proposed mocked tests, not
   measured results.
+
+## Recipe reply cap and single-recipe headroom (2026-12-02–03, recipe-i8j.62)
+
+[4 Ways to Make Delish Japanese Omelette Rice a.k.a OMURICE](https://youtu.be/8U61eUoPHFU), 998 s,
+hit the 4,096-token recipe reply cap in the owner's import after 136.9 s. The yt-dlp metadata gave these
+chapters, and the YouTube description had a matching ingredient block for each recipe. The description
+included servings and quantities but no method; it linked to an external recipe page that was not used.
+
+| Chapter | Video range (s) | Ingredient lines in description |
+|---|---:|---:|
+| Intro | 0–4 | — |
+| Authentic Omurice | 4–242 | 17 |
+| Omurice with Starchy Sauce | 242–489 | 18 |
+| Omurice with Hayashi Sauce | 489–778 | 16 |
+| Omurice with Meat Sauce | 778–998 | 21 |
+
+### Setup
+
+The managed `local-ai` Ollama 0.40.18 engine was already running, with no model resident, before the
+test. The probes used the importer at `03b543c`, `gemma4:12b`, the shared GPU lock, a 32,768-token
+context, seed 42, temperature 0 and thinking disabled. Production stage functions fetched the video,
+obtained the Whisper transcript (233 lines) and optional YouTube automatic captions (341 lines), and
+extracted 60 frames in 30.8 s total. All runs stopped before publication, and the same frame
+observations were reused for the synthesis-only replays. VRAM measurements are total AMD VRAM
+including desktop allocations, sampled every 100 ms.
+
+### Reproduction
+
+The unmodified synthesis path reproduced the exact error. Ollama reported 9,181 prompt tokens (the
+importer's estimate was 13,032), 4,096 generated tokens and `done_reason=length`. This was the reply cap,
+not the context limit. The raw JSON stopped at the start of another ingredient object, after **51 complete
+ingredient rows and zero steps**: 18 authentic, 19 starchy sauce, and 14 Hayashi (through the roux,
+before the omelet). It had not reached meat sauce. No exact ingredient objects repeated. The rows progress
+through the source's named components and amounts, so this is a genuinely long answer. Repeated ingredients
+in different components or variants are evidence, and a repetition detector should not cut them off.
+Synthesis took 84.5 s (29.6 s for the recipe call), or about 115.3 s including the recorded preparation.
+
+### Larger cap, same prompt
+
+At 8,192 reply tokens, the exact same prompt still hit `length`. It returned all four ingredient groups
+(77 complete rows) but only 45 complete steps (16 / 12 / 14 / 3), stopping partway through a meat sauce
+step. There were no exact repeated ingredient objects or step texts. The recipe call took 58.9 s
+from an unloaded model. Peak total VRAM was 12.31 GiB (idle 2.96 GiB); the baseline peaked at 12.33 GiB
+(idle 2.97 GiB, including frame analysis). Runtime logs showed all 49 main-model layers and 5 draft-model
+layers offloaded to the GPU.
+
+At a 12,288-token cap the same 9,181-token prompt stopped normally after 8,882 reply tokens.
+The draft validated with 77 ingredient rows and 54 steps across all four variants (16 / 12 / 14 / 12),
+46 step links and 54 step images. The recipe call took 63.7 s, or 67.7 s with caption checking
+and validation. Peak total VRAM was 12.33 GiB (12.24 GiB at replay start), consistent with the runs
+at the same context size. This establishes that a larger reserve can complete the reply for this
+prompt; it does not establish a safe universal reserve or that the merged draft captures as much
+detail as the chapter runs.
+
+As a lower-cost experiment, prompting for one-line JSON and concise step text at the original 4,096 cap
+still produced indented JSON and stopped after 50 complete ingredients and no steps (32.0 s, 9,208 prompt
+tokens, 12.29 GiB peak). A prompt explicitly asking for all four variations and concise instructions
+also hit the 8,192 cap (59.3 s, 9,236 prompt tokens). Neither prompt change fixed this case.
+Four manually matched chapter/description slices each validated at 4,096 tokens; the measurements and
+publication design are recorded on the deferred multi-recipe feature, `recipe-d81.12`.
+
+### Single-recipe headroom
+
+The standard synthesis path stopped normally and passed recipe validation on V1 and the three long
+single-recipe panel videos from §6. Counts below are Ollama's counts for the recipe call; times exclude
+frame analysis and caption checking.
+
+| Video | Duration (s) | Input used / left (28,672) | Reply used / left (4,096) | Ingredients / steps | Recipe call (s) |
+|---|---:|---:|---:|---:|---:|
+| V1 — [pork and cabbage marinade](https://youtu.be/-Hay0V7JaqE) | 564 | 8,269 / 20,403 | 2,650 / 1,446 | 20 / 20 | 21.4 |
+| L1 — [carrot pecan cake](https://youtu.be/ou3zj0R0Gus) | 1,466 | 12,243 / 16,429 | 3,145 / 951 | 22 / 19 | 27.6 |
+| L2 — [croissants](https://youtu.be/vpwY3nmLLaA) | 1,796 | 14,016 / 14,656 | 1,910 / 2,186 | 7 / 22 | 20.5 |
+| L3 — [beef Wellington](https://youtu.be/48w9kcBfrVA) | 2,323 | 21,170 / 7,502 | 3,905 / 191 | 26 / 35 | 37.8 |
+
+The V1 baseline and exact-prompt replays at 4,096 and 8,192 returned byte-identical raw recipe
+JSON and validated recipes. Both replays took 23.7–23.8 s for the recipe call; peak total VRAM was
+12.30 and 12.36 GiB respectively. This is one control with ample headroom at both caps.
+
+The prior L3 exact-budget experiment (§6) returned 3,905 and 4,004 reply tokens with the same
+reported 21,170-token prompt in the baseline and probe paths. That left only 191 and 92 reply tokens
+respectively, despite 7,502 input tokens remaining. Input headroom and reply headroom are separate
+constraints; repeat counts can vary, so a successful run close to the reply cap does not guarantee
+future success.
+
+### Input budget trade-off
+
+At `num_ctx=32768`, the current 4,096-token reply allows 28,672 prompt tokens. An 8,192-token reserve
+leaves **24,576** (14.3% less); a 12,288-token reserve leaves **20,480** (28.6% less). These are
+per-request reserves inside the same context. Increasing `num_ctx` to preserve the original input
+budget would be a separate test of VRAM and GPU offload. For example, a universal 12,288-token
+reserve would put L3's 21,170-token prompt 690 tokens over budget.
+
+### Recommendation
+
+Keep the 4,096-token reply cap and 28,672-token input budget. The reproduced failure was a genuine
+multi-recipe reply whose length exceeded even 8,192 tokens. The single-recipe panel exposed tight
+headroom on L3 but no failure, so it does not justify a general budget change or a loop detector.
+Leave multi-recipe handling and any data-contract decision to `recipe-d81.12`.
+
+If a single-recipe source later demonstrates a real cap failure, test a retry limited to that failure
+instead of shrinking every recipe's input budget. For the identical prompt, use the actual prompt
+count already returned with the capped reply; if the evidence changes, use the ADR 0007 one-token
+probe when needed. A prompt larger than the retry budget cannot simply be resubmitted with the higher
+reserve. Frame and caption checks can retain their current budgets. Any budget policy change would
+need owner approval and corresponding ADR updates.
