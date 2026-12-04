@@ -71,6 +71,36 @@ the default admin login, so users, secrets and the changed admin password were r
 local copy of the archive were removed afterwards. Retention 14 (owner). The off-box copy waits for the owner's
 choice of destination, so the backups do not yet survive a loss of the HomeLab disk.
 
+### Home Import Inbox v0.2.0 (2026-12-03–04, recipe-ryy.8)
+
+**Deployment and live checks (2026-12-03).** The HomeLab backup succeeded and Mealie returned healthy before
+deployment. The HomeLab Inbox and the main PC worker used v0.2.0 (`9a98a08`), following
+[ADR 0010](decisions/0010-home-import-inbox.md). Both services were healthy, the Inbox listened only on the
+configured LAN address, and its home page and health endpoint responded. The PC worker authenticated, the
+systemd user timer was enabled and started (linger was already enabled), and the first poll exited successfully.
+The Inbox showed the PC online, Ollama up, and Mealie reachable.
+
+- **Imports:** The owner submitted three videos through the Inbox. One ran while the other two waited; all three
+  completed serially on their first attempt, with Mealie recipe links in the Inbox. The PC worker logged
+  `imported` in 78.4 s, 87.9 s, and 122.6 s. Ollama was already up.
+- **Pause / Resume:** On an empty queue, Pause disabled **Run now**. Resume re-enabled it, and **Run now** was
+  tested on the resumed queue.
+- **Backoff / Run now:** A synthetic broken link failed twice, each time scheduling its next attempt about
+  24 hours later. After the first failure, **Run now** made it due immediately; the next timer poll processed it.
+  **Remove** cleared only the test job, leaving the existing jobs and recipe links intact.
+- **Duplicate:** Resubmitting a completed video logged `skipped` in 0.196 s. Both Inbox receipts linked to the same
+  Mealie recipe; no second recipe was created.
+
+**Later worker activity (2026-12-03–04).** The retained PC `importer.log` entries for the next 56 distinct Inbox
+jobs show 45 imports, eight skips, and three failed attempts, with one recorded outcome per job in this interval.
+The imports took 26.1–294.3 s each. These counts describe the worker's results; the log alone does not establish
+whether the Inbox received every result or what happened to the failed jobs after this interval.
+
+**Reachability (2026-12-04).** Mealie, the Inbox, and SSH on the HomeLab were reported unreachable from the
+main PC at the time of this documentation update. The results above describe the earlier deployment checks.
+Phone submission while the PC is physically off and automatic import after boot remain unverified and are
+tracked separately in nonblocking recipe-ryy.10.
+
 ## 3. Test videos
 
 User-provided (2026-11-27). Media is downloaded only to a temporary scratch directory during tests and deleted afterwards.
