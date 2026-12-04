@@ -2,6 +2,13 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- Add a separate script that copies the HomeLab's nightly backups to a private directory on an external disk.
+  It verifies each copy before keeping it and keeps the newest 14.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

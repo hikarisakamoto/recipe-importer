@@ -57,7 +57,8 @@ Mealie on the HomeLab first, then the importer on the main computer.
 
 Follow [deployment/README.md](deployment/README.md): deploy with Docker Compose, then at first start change the default
 admin, create the non-admin importer user with **Can organize group data**, and create its API token; set up the
-nightly backups. Mealie is published on the HomeLab's LAN address only ([Network and firewall](#network-and-firewall)).
+nightly backups and their copy to an external disk. Mealie is published on the HomeLab's LAN address only
+([Network and firewall](#network-and-firewall)).
 
 ### Main computer: the importer
 

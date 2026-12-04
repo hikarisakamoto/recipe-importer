@@ -83,8 +83,65 @@ cp deployment/backup.sh ~/recipe-mealie/backup.sh && chmod 700 ~/recipe-mealie/b
 
 Archives go to `~/recipe-mealie-backups/mealie-<UTC time>.tar.gz` (directory 700, files 600), one log line per run in
 `backup.log`. Settings: `MEALIE_DIR`, `MEALIE_BACKUP_DIR`, `MEALIE_BACKUP_KEEP`. The archives contain secrets (API
-tokens in the database and the inbox worker token in `.env`): keep every copy private. They stay on the HomeLab's
-disk until an off-box copy is set up, so they protect against mistakes and bad upgrades, not yet against losing that disk.
+tokens in the database and the inbox worker token in `.env`): keep every copy private. On the HomeLab's disk they
+protect against mistakes and bad upgrades. To survive losing that disk, also
+[copy them to an external disk](#copy-to-an-external-disk).
+
+## Copy to an external disk
+
+`deployment/backup-copy.sh` copies the finished archives to a private directory on an external disk attached to
+the HomeLab. It runs from its own cron line, so `backup.sh`, its schedule and the services' downtime do not change.
+A disk in the same machine protects against losing the internal disk, not against losing the whole HomeLab (fire,
+theft); for that, keep a second copy away from the HomeLab.
+
+An administrator prepares the disk once (with sudo; the script never does this):
+
+- An ext4 filesystem, mounted by UUID at a fixed mountpoint such as `/mnt/<disk>` (e.g. an fstab entry with
+  `nofail`, so that booting does not wait for a missing disk). Another Linux filesystem with owners and permissions
+  also works if `stat` and `findmnt` report the same device numbers for it; btrfs subvolumes do not.
+- The mountpoint directory underneath stays owned by root and not writable by the deploying user, so nothing can
+  be written there while the disk is absent.
+- With the disk mounted, a dedicated directory on it, owned by the deploying user, mode 700:
+  `install -d -m 700 -o <user> -g <user> /mnt/<disk>/recipe-mealie-backups`.
+- As the deploying user, `findmnt -n -o UUID --mountpoint /mnt/<disk>` prints the filesystem's UUID.
+
+Install the script next to `backup.sh` and add a cron line 30 minutes after the backup:
+
+```bash
+cp deployment/backup-copy.sh ~/recipe-mealie/backup-copy.sh && chmod 700 ~/recipe-mealie/backup-copy.sh
+( crontab -l 2>/dev/null; echo '47 3 * * * MEALIE_COPY_SOURCE=$HOME/recipe-mealie-backups MEALIE_COPY_MOUNT=/mnt/<disk> MEALIE_COPY_UUID=<filesystem-uuid> MEALIE_COPY_DEST=/mnt/<disk>/recipe-mealie-backups $HOME/recipe-mealie/backup-copy.sh >> $HOME/recipe-mealie-backups/backup-copy.log 2>&1' ) | crontab -
+```
+
+| Setting | Meaning |
+|---|---|
+| `MEALIE_COPY_SOURCE` | Directory written by `backup.sh` (its `MEALIE_BACKUP_DIR`) |
+| `MEALIE_COPY_MOUNT` | Exact mountpoint, as `findmnt` prints it |
+| `MEALIE_COPY_UUID` | Expected filesystem UUID at that mountpoint |
+| `MEALIE_COPY_DEST` | Dedicated directory on that filesystem |
+| `MEALIE_COPY_KEEP` | Copies to keep (default 14) |
+
+Each run:
+
+1. Locks the source directory, so runs never overlap; another run waits up to an hour, then reports an error.
+2. Copies and deletes nothing unless the filesystem with the expected UUID is mounted at exactly that mountpoint
+   and differs from `/` and from the source, and the destination already exists on it, belongs to the deploying
+   user and has no group or other permissions. The script never creates the destination, and works from inside it
+   so that writes cannot fall through to the root disk if the disk disappears.
+3. Copies each finished `mealie-<UTC time>.tar.gz` that is missing from the disk, newest first, to a private
+   partial file in the destination. It flushes it to the disk, compares its SHA-256 with the source and reads the
+   archive back, then publishes it by renaming it, next to a `mealie-<UTC time>.tar.gz.sha256` checksum file. A
+   copy already on the disk counts only if it matches the source; one that does not is reported and left alone.
+4. Only if everything succeeded and the same disk is still mounted, keeps the newest 14 verified copies
+   (`MEALIE_COPY_KEEP`). It deletes only its own files: older copies with their checksum files, checksum files
+   left without their archive, and partial files of interrupted runs.
+
+Each run appends to `backup-copy.log` on the HomeLab's own disk: one `ok: copied …, kept …, newest …` line, or
+`error: …` lines and a non-zero exit status. After an error (disk absent, wrong disk, failed check), the next run
+catches up from the archives `backup.sh` still keeps, so an absence longer than 14 days leaves gaps. After
+connecting the disk, run the cron command once by hand and check the log.
+
+The copies contain the same secrets as the archives: keep the disk private, and encrypt a disk that is stored
+elsewhere.
 
 ## Restore
 
@@ -99,6 +156,12 @@ docker inspect -f '{{.State.Health.Status}}' recipe-mealie   # wait for "healthy
 
 Check: log in, open a recipe, and run `recipe storage` from the main computer (the importer's token keeps working,
 since users and secrets are restored too). Then remove `data.before-restore`.
+
+To restore from the external disk, check the copy first, then use its path in the `tar` command:
+
+```bash
+cd /mnt/<disk>/recipe-mealie-backups && sha256sum -c mealie-<UTC time>.tar.gz.sha256   # "OK"
+```
 
 ## Inbox
 
