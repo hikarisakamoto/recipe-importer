@@ -80,6 +80,17 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def damage(path: Path) -> None:
+    """Flip one byte in the middle: same length, different content."""
+    data = bytearray(path.read_bytes())
+    data[len(data) // 2] ^= 0xFF
+    path.write_bytes(bytes(data))
+
+
+def without(files: dict[str, bytes], day: int) -> dict[str, bytes]:
+    return {name: data for name, data in files.items() if not name.startswith(stamp(day))}
+
+
 def listing(directory: Path) -> dict[str, bytes]:
     return {path.name: path.read_bytes() for path in sorted(directory.iterdir())}
 
@@ -125,16 +136,30 @@ class Rig:
         path.write_text(body)
         path.chmod(0o755)
 
+    def foreign(self, *names: str) -> None:
+        """Make stat report the named destination files as owned by another user (uid 4242)."""
+        stat = shutil.which("stat")
+        self.fake(
+            "stat",
+            '#!/bin/sh\n'
+            'if [ "$1" = -c ] && [ "$2" = %u:%a ]; then\n'
+            '    eval "last=\\${$#}"\n'
+            f'    case ${{last##*/}} in {"|".join(names)}) echo 4242:600; exit 0 ;; esac\n'
+            'fi\n'
+            f'exec "{stat}" "$@"\n',
+        )
+
     def archive(self, day: int, payload: bytes | None = None) -> bytes:
         data = gzip_tar(payload or f"synthetic day {day}".encode())
         write_file(self.source / stamp(day), data)
         return data
 
-    def seed_copy(self, day: int) -> None:
+    def seed_copy(self, day: int) -> bytes:
         """A copy as an earlier run left it: the archive and its checksum file."""
         data = gzip_tar(f"older synthetic day {day}".encode())
         write_file(self.dest / stamp(day), data)
         write_file(self.dest / f"{stamp(day)}.sha256", f"{digest(data)}  {stamp(day)}\n".encode())
+        return data
 
     def run(self, **env: str | None) -> subprocess.CompletedProcess:
         merged = {**self.env, **env}
@@ -178,7 +203,7 @@ def test_copies_finished_archives_privately_with_checksums(rig):
 
     result = rig.run()
 
-    assert_ok(result, f"copied 3, already present 0, pruned 0; kept 3, newest {stamp(3)}")
+    assert_ok(result, f"copied 3, verified 0, pruned 0; kept 3, newest {stamp(3)}")
     expected = {}
     for day, content in data.items():
         expected[stamp(day)] = content
@@ -198,7 +223,7 @@ def test_second_run_recognizes_copies_without_rewriting(rig):
     assert_ok(rig.run(), "copied 2")
     before = {path.name: path.stat().st_ino for path in rig.dest.iterdir()}
 
-    assert_ok(rig.run(), f"copied 0, already present 2, pruned 0; kept 2, newest {stamp(2)}")
+    assert_ok(rig.run(), f"copied 0, verified 2, pruned 0; kept 2, newest {stamp(2)}")
 
     assert {path.name: path.stat().st_ino for path in rig.dest.iterdir()} == before
 
@@ -207,16 +232,16 @@ def test_keeps_newest_copies_and_does_not_copy_pruned_ones_again(rig):
     for day in range(1, 6):
         rig.archive(day)
 
-    assert_ok(rig.run(MEALIE_COPY_KEEP="3"), f"copied 3, already present 0, pruned 0; kept 3, newest {stamp(5)}")
+    assert_ok(rig.run(MEALIE_COPY_KEEP="3"), f"copied 3, verified 0, pruned 0; kept 3, newest {stamp(5)}")
     assert sorted(rig.dest.glob("mealie-*.tar.gz")) == [rig.dest / stamp(day) for day in (3, 4, 5)]
 
     rig.archive(6)  # the next nightly archive; backup.sh still keeps days 1-5
-    assert_ok(rig.run(MEALIE_COPY_KEEP="3"), f"copied 1, already present 2, pruned 1; kept 3, newest {stamp(6)}")
+    assert_ok(rig.run(MEALIE_COPY_KEEP="3"), f"copied 1, verified 2, pruned 1; kept 3, newest {stamp(6)}")
     assert sorted(path.name for path in rig.dest.iterdir()) == sorted(
         name for day in (4, 5, 6) for name in (stamp(day), f"{stamp(day)}.sha256")
     )
 
-    assert_ok(rig.run(MEALIE_COPY_KEEP="3"), "copied 0, already present 3, pruned 0; kept 3")
+    assert_ok(rig.run(MEALIE_COPY_KEEP="3"), "copied 0, verified 3, pruned 0; kept 3")
 
 
 def test_catches_up_after_the_disk_was_absent(rig):
@@ -228,7 +253,7 @@ def test_catches_up_after_the_disk_was_absent(rig):
     rig.archive(3)
     rig.mounted.touch()
 
-    assert_ok(rig.run(), f"copied 2, already present 1, pruned 0; kept 3, newest {stamp(3)}")
+    assert_ok(rig.run(), f"copied 2, verified 1, pruned 0; kept 3, newest {stamp(3)}")
 
 
 def wrong_uuid(rig):
@@ -280,12 +305,12 @@ def dest_missing(rig):
 
 def dest_not_private(rig):
     rig.dest.chmod(0o750)
-    return {}, "it must be private"
+    return {}, "must be a private (700) directory of uid"
 
 
 def dest_owned_by_another_user(rig):
     rig.fake("id", "#!/bin/sh\necho 4242\n")
-    return {}, "not by uid 4242"
+    return {}, "must be a private (700) directory of uid 4242"
 
 
 def setting_missing(rig):
@@ -351,7 +376,7 @@ def test_unreadable_archive_is_not_published_and_nothing_is_pruned(rig):
     assert not list(rig.dest.glob(".*"))
 
     rig.archive(9)  # a good archive under that name: the next run catches up and only then prunes
-    assert_ok(rig.run(MEALIE_COPY_KEEP="2"), f"copied 1, already present 1, pruned 3; kept 2, newest {stamp(9)}")
+    assert_ok(rig.run(MEALIE_COPY_KEEP="2"), f"copied 1, verified 1, pruned 3; kept 2, newest {stamp(9)}")
     assert sorted(path.name for path in rig.dest.iterdir()) == sorted(
         name for day in (8, 9) for name in (stamp(day), f"{stamp(day)}.sha256")
     )
@@ -388,7 +413,7 @@ def test_existing_identical_copy_without_checksum_is_adopted(rig):
     write_file(rig.dest / stamp(1), data)
     inode = (rig.dest / stamp(1)).stat().st_ino
 
-    assert_ok(rig.run(), "copied 0, already present 1")
+    assert_ok(rig.run(), "copied 0, verified 1")
 
     assert (rig.dest / stamp(1)).stat().st_ino == inode
     assert (rig.dest / f"{stamp(1)}.sha256").read_text() == f"{digest(data)}  {stamp(1)}\n"
@@ -447,3 +472,131 @@ def test_runs_are_serialized(rig):
     stdout, stderr = process.communicate(timeout=60)
     assert process.returncode == 0, stderr
     assert "copied 1" in stdout
+
+
+def test_copies_no_longer_in_the_source_are_read_back_before_pruning(rig):
+    for day in (1, 2, 3):
+        rig.seed_copy(day)
+    rig.archive(4)
+
+    assert_ok(rig.run(MEALIE_COPY_KEEP="3"), f"copied 1, verified 2, pruned 1; kept 3, newest {stamp(4)}")
+
+    assert sorted(path.name for path in rig.dest.glob("mealie-*.tar.gz")) == [stamp(day) for day in (2, 3, 4)]
+
+
+def test_same_length_damage_to_a_copy_still_in_the_source_prevents_pruning(rig):
+    for day in (1, 2, 3):
+        rig.archive(day)
+    assert_ok(rig.run(MEALIE_COPY_KEEP="3"), "copied 3")
+    damage(rig.dest / stamp(2))
+    damaged = listing(rig.dest)
+    rig.archive(4)  # day 1 is due for pruning
+
+    result = rig.run(MEALIE_COPY_KEEP="3")
+
+    assert_failed(result, f"{stamp(2)} does not match its checksum (damaged on the disk?); left untouched")
+    assert "nothing pruned" in result.stderr
+    after = listing(rig.dest)
+    assert without(after, 4) == damaged
+    assert stamp(4) in after
+
+
+def test_same_length_damage_to_a_copy_only_on_the_disk_prevents_pruning(rig):
+    for day in (1, 2, 3):
+        rig.seed_copy(day)
+    damage(rig.dest / stamp(3))
+    seeded = listing(rig.dest)
+    rig.archive(4)
+
+    result = rig.run(MEALIE_COPY_KEEP="3")
+
+    assert_failed(result, f"{stamp(3)} does not match its checksum (damaged on the disk?); left untouched")
+    after = listing(rig.dest)
+    assert without(after, 4) == seeded
+    assert stamp(4) in after
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{digest_upper}  {name}\n",
+        "{digest}  {name}\n\n",
+        "{digest}  {name}",
+        "{digest} {name}\n",
+        "{digest} *{name}\n",
+        "{digest}  {other}\n",
+        "{digest}  {name}\n{digest}  {name}\n",
+        "{short}  {name}\n",
+        "",
+    ],
+    ids=[
+        "uppercase", "blank line", "no newline", "one space", "binary mode", "other name", "two lines", "short", "empty"
+    ],
+)
+def test_malformed_checksum_file_prevents_pruning(rig, content):
+    rig.seed_copy(1)
+    data = rig.seed_copy(2)
+    value = digest(data)
+    sum_file = rig.dest / f"{stamp(2)}.sha256"
+    sum_file.write_text(
+        content.format(digest=value, digest_upper=value.upper(), short=value[:-1], name=stamp(2), other=stamp(7))
+    )
+    seeded = listing(rig.dest)
+    rig.archive(5)
+
+    result = rig.run(MEALIE_COPY_KEEP="2")
+
+    assert_failed(result, f"{stamp(2)}.sha256 is malformed; left untouched")
+    assert without(listing(rig.dest), 5) == seeded
+
+
+@pytest.mark.parametrize("in_source", [False, True], ids=["only on the disk", "also in the source"])
+@pytest.mark.parametrize("kind", ["group-readable copy", "other-readable checksum", "foreign copy", "foreign checksum"])
+def test_copy_that_is_not_private_and_ours_prevents_pruning(rig, kind, in_source):
+    rig.seed_copy(1)
+    data = rig.seed_copy(2)
+    if in_source:
+        write_file(rig.source / stamp(2), data)
+    if kind == "group-readable copy":
+        (rig.dest / stamp(2)).chmod(0o640)
+    elif kind == "other-readable checksum":
+        (rig.dest / f"{stamp(2)}.sha256").chmod(0o604)
+    elif kind == "foreign copy":
+        rig.foreign(stamp(2))
+    else:
+        rig.foreign(f"{stamp(2)}.sha256")
+    seeded = {path.name: (path.read_bytes(), path.stat().st_mode) for path in rig.dest.iterdir()}
+    rig.archive(5)
+
+    result = rig.run(MEALIE_COPY_KEEP="2")
+
+    assert_failed(result, "or its checksum file is not a private regular file of uid")
+    after = {path.name: (path.read_bytes(), path.stat().st_mode) for path in rig.dest.iterdir()}
+    assert {name: value for name, value in after.items() if not name.startswith(stamp(5))} == seeded
+
+
+def test_old_copy_of_another_user_is_not_pruned(rig):
+    rig.seed_copy(1)
+    rig.seed_copy(2)
+    rig.archive(5)
+    rig.archive(6)
+    rig.foreign(stamp(1))
+
+    result = rig.run(MEALIE_COPY_KEEP="2")
+
+    assert_failed(result, f"{stamp(1)} or its checksum file is not a file of uid")
+    assert sorted(path.name for path in rig.dest.glob("mealie-*.tar.gz")) == [stamp(day) for day in (1, 5, 6)]
+
+
+def test_new_files_are_private_even_with_a_default_acl(rig):
+    setfacl = shutil.which("setfacl")
+    if setfacl is None or subprocess.run([setfacl, "-d", "-m", "o::rwx", str(rig.dest)], check=False).returncode:
+        pytest.skip("needs setfacl and a filesystem with POSIX ACLs")
+    rig.archive(1)
+    write_file(rig.dest / stamp(2), rig.archive(2))  # adopted: gets a new checksum file
+
+    assert_ok(rig.run(), "copied 1, verified 1")
+
+    assert {path.name: path.stat().st_mode & 0o777 for path in rig.dest.iterdir()} == {
+        name: 0o600 for day in (1, 2) for name in (stamp(day), f"{stamp(day)}.sha256")
+    }

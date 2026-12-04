@@ -127,18 +127,27 @@ Each run:
    and differs from `/` and from the source, and the destination already exists on it, belongs to the deploying
    user and has no group or other permissions. The script never creates the destination, and works from inside it
    so that writes cannot fall through to the root disk if the disk disappears.
-3. Copies each finished `mealie-<UTC time>.tar.gz` that is missing from the disk, newest first, to a private
-   partial file in the destination. It flushes it to the disk, compares its SHA-256 with the source and reads the
-   archive back, then publishes it by renaming it, next to a `mealie-<UTC time>.tar.gz.sha256` checksum file. A
-   copy already on the disk counts only if it matches the source; one that does not is reported and left alone.
-4. Only if everything succeeded and the same disk is still mounted, keeps the newest 14 verified copies
-   (`MEALIE_COPY_KEEP`). It deletes only its own files: older copies with their checksum files, checksum files
-   left without their archive, and partial files of interrupted runs.
+3. Copies each finished `mealie-<UTC time>.tar.gz` among the newest 14 (`MEALIE_COPY_KEEP`) that is missing
+   from the disk, newest first, to a partial file in the destination with mode 600 (set explicitly, so a default
+   ACL on the directory cannot widen it). It flushes the file to the disk, compares its SHA-256 with the source and
+   reads the archive back, then publishes it by renaming it, next to a private
+   `mealie-<UTC time>.tar.gz.sha256` checksum file in `sha256sum -c` format.
+4. Reads every other copy among the newest 14 back from the disk and checks its SHA-256: against the source while
+   `backup.sh` still keeps the archive, otherwise against its checksum file, which must be exactly one
+   `<SHA-256>  <file name>` line. The copy and its checksum file must belong to the deploying user and have no group
+   or other permissions. A copy that fails any check is reported and left alone. A copy without a checksum file
+   (e.g. copied by hand) is adopted only if it passes the same checks as a new copy.
+5. Only if everything succeeded and the same disk is still mounted, deletes older copies with their checksum files,
+   and checksum files left without their archive. It deletes only the deploying user's files; partial files of
+   interrupted runs are removed at the start.
 
-Each run appends to `backup-copy.log` on the HomeLab's own disk: one `ok: copied …, kept …, newest …` line, or
-`error: …` lines and a non-zero exit status. After an error (disk absent, wrong disk, failed check), the next run
-catches up from the archives `backup.sh` still keeps, so an absence longer than 14 days leaves gaps. After
-connecting the disk, run the cron command once by hand and check the log.
+Each run therefore reads every kept copy back from the disk; on a slow USB link this takes longer as archives grow.
+
+Each run appends to `backup-copy.log` on the HomeLab's own disk: one line
+`ok: copied …, verified …, pruned …; kept …, newest …`, or `error: …` lines and a non-zero exit status.
+After an error (disk absent, wrong disk, failed check), the next run catches up from the archives `backup.sh`
+still keeps, so an absence longer than 14 days leaves gaps. After connecting the disk, run the cron command
+once by hand and check the log.
 
 The copies contain the same secrets as the archives: keep the disk private, and encrypt a disk that is stored
 elsewhere.
