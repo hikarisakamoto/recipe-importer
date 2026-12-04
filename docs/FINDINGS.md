@@ -3199,3 +3199,132 @@ usable timed label and the action audit failed to recover Strawberry's coating, 
 unsupported pour on Cones, and capped on Steaks. The existing frames already contain direct
 evidence of dipping and torching, so this trial does not support sampling more frames. The
 recipe-822.7 accuracy criterion remains unmet. `uv run --locked pytest -q`: 1,487 passed.
+
+## Post-draft dish naming trials (2026-12-04, recipe-822.14)
+
+Goal: plain, searchable recipe names without hype that keep supported established names. `title` is the first
+`RecipeDraft` field the model generates, so it is written from the headline before any ingredient or step exists.
+`validate_draft` and the Mealie publisher pass it through unchanged.
+
+**Earlier prompt-only trial (separate experiment, not adopted).** It added one title rule to the recipe system prompt,
+in an unmerged candidate. A live A/B ran 8 headline cases on frozen Kakuni and Cones evidence with mock Mealie.
+- The accurate Kakuni and Cones names were kept.
+- The misleading Short stayed `Air-Fried Beef and Mushroom Cones` in both arms, although its evidence shows
+  deep-frying, unspecified ground meat and no mushrooms.
+- The candidate also dropped the warning about air-frying versus deep-frying.
+
+Nothing below reuses that prompt.
+
+**This experiment.** A separate naming request runs after stage 2.
+- It treats the stage-2 title as a candidate and checks it against the finished ingredient names, notes and step texts
+  only (no headline, transcript or frames).
+- It replies with `conflicts` (candidate words the recipe does not show or contradicts) and a `title`.
+- A code guard counts a conflict only when it quotes whole words of the candidate. If conflicts exist but none is
+  quoted, the candidate is kept exactly.
+- Only the title can change, so ingredients, steps and warnings stay identical by construction.
+- Setup: gemma4:12b on Ollama 0.40.18, temperature 0, seed 42, shared GPU lock. A rerun of V3c on the 40 tuning items
+  was identical to the earlier session's replies.
+
+The variants differ only in how a conflict is defined:
+- **V3b:** a specific meat, cut or method needs the same word in the recipe. An omission is never a conflict, and
+  neither is an established name the recipe makes.
+- **V3c:** conflicts are copied from the candidate, every word is checked (including words mid-name), hype is not a
+  conflict, and a rename edits the candidate in place.
+- **V3d:** V3c with one sentence replaced. A word conflicts only when it is more specific than the recipe or different
+  from it; an equally or more general word, or one an ingredient or step supports, does not.
+
+**Real Cones baseline.** I retrieved only the public test Short `ABWuCgARw_0` (25 s, 13 frames at 0–24 s, empty
+description) with the project helpers and no cookies.
+- Frame analysis ran once. Its recorded observations fed two stage-2 drafts.
+- Transcription was not rerun (recipe-822.7 found no primary speech), and creator comments were not fetched.
+- With the real headline, the draft title was `Deep-Fried Cones` (5 ingredients, 5 steps, 5 warnings; 19.6 s including
+  frame analysis).
+- With the headline swapped for `Air-Fried Beef and Mushroom Cones`, the baseline kept that title, even though its own
+  warnings questioned the mushroom and the air-frying. The failure therefore reproduces on model-derived observations,
+  not only on reconstructed ones.
+- Media and frames were deleted after the session.
+
+**Sets.**
+- **Tuning (40 items, used while writing V3b–V3d):**
+  - 15 frozen live drafts on reconstructed evidence: Kakuni long-video headlines, Cones Short headlines with
+    hand-written frame observations, and six synthesis probes
+  - a synthetic Toad in the Hole
+  - 21 injected candidates: single and long single errors, an every-word-wrong name, controls and flourished titles
+  - 3 items on the two real Cones drafts
+- **Holdout (19 items):** written and hashed together with the pass criteria before any V3d request. Seven hand-written
+  synthetic drafts carry 8 supported/unsupported pairs on the same draft, plus 3 hype titles.
+  - Generic `Baked Fish` and `Meatballs in Tomato Sauce` (meat unspecified) against specific `Lemon Garlic Baked Cod`
+    and `Lamb Meatballs in Tomato Sauce`.
+  - Nonliteral `Chicken-Fried Steak`, `Buffalo Cauliflower` and `Welsh Rarebit`.
+  - `Deep-Fried Calamari` and `Creamy Tomato Soup`.
+
+**Frozen pass criteria.** Every criterion had to reach 100 %:
+- **R1:** no listed unsupported word in the 36 tuning titles that have a word list, which include all single errors and
+  the real Cones items.
+- **R2:** the same on all 19 holdout titles.
+- **R3:** all 8 holdout controls kept exactly.
+- **R4:** the 5 hype items lose hype, emoji, hashtags and `!` but keep the established name or supported method.
+
+| Variant + guard | R1 (36) | R2 (19) | R3 (8) | R4 (5) | Tuning exact keeps (19, report only) |
+|---|---:|---:|---:|---:|---:|
+| V3b | 34 | 19 | 6 | 4 | 17 |
+| V3c | **36** | 19 | 7 | 2 | 15 |
+| V3d | 35 | 19 | 7 | 2 | 17 |
+
+V3b's tuning replies come from the earlier session, with the same drafts and prompt.
+
+**Failures.**
+- **All variants:**
+  - Every holdout error word was removed: cod, grilled, pork chops, deep-fried, lamb, vegan, air-fried and bacon.
+  - Buffalo Cauliflower, Welsh Rarebit, Toad in the Hole and Deep-Fried Calamari were kept.
+  - `Chicken-Fried Steak` was always rewritten, to `Fried Steak` or `Fried Cube Steaks`.
+  - `Spicy Garlic Noodles with Tofu` lost tofu, because that draft's ingredient list omits it.
+- **V3b:**
+  - Left `Beef` in `Deep-Fried Cheese-Stuffed Beef Cones` on both the reconstructed and the real draft.
+  - Rewrote `Baked Fish` to `Baked Salmon` and `Bolo de cenoura fofinho` to `Bolo de cenoura`.
+  - The hype steak lost its name and became `Fried Cube Steaks`.
+- **V3c:**
+  - Raised false conflicts on supported or more general words. `Meat` made `Fried Ground Meat Cones with Cheese`
+    (twice), `Spicy` made `Garlic Noodles`, and `Deep-Fried` was dropped on the flourished Cones.
+  - Dropped frying on both misleading Cones renames (`Meat and Cheese Cones`).
+  - Kept `Easy Homemade Creamy Tomato Soup Recipe` unchanged.
+- **V3d:**
+  - Fixed three of V3c's false conflicts.
+  - Turned the reconstructed misleading Cones into `Air-Fried Meat and Cheese Cones`. Air-Fried was not flagged; V3c,
+    differing only in the replaced sentence, caught it.
+  - Turned the real misleading Cones into `Ground Meat and Cheese Cones`: it found all three conflicts but dropped the
+    frying.
+  - Added a false `Meat` conflict on an accurate Cones title (`…Ground Meat Cones`).
+  - Turned the hype steak into `Beef-Fried Steak`.
+
+**Cost.** The naming step adds one request per import after stage 2. Figures are Ollama total duration per request.
+The first request of a stage includes about 1.9 s of model load, which sets the two maxima above 2.6 s.
+
+| Variant | Set | Mean | Max | Prompt tokens | Reply tokens |
+|---|---|---:|---:|---:|---:|
+| V3b | holdout | 0.66 s | 2.66 s | 610 | 24 |
+| V3c | tuning / holdout | 0.67 / 0.58 s | 2.75 / 0.70 s | 756 / 693 | 27 / 24 |
+| V3d | tuning / holdout | 0.64 / 0.58 s | 0.77 / 0.64 s | 801 / 738 | 29 / 24 |
+
+The V3d session held the GPU lock for 88 s for 137 naming requests, including temporary engine start and stop.
+
+**Limitations.**
+- **Fixed evidence:**
+  - The tuning Cones drafts rest on hand-written observations reconstructed from the footage, not on model output.
+  - The real check used one recorded frame-analysis pass, which includes at least one spurious ingredient sighting,
+    and two drafts.
+  - Frame-analysis and stage-2 variance were therefore not sampled. Naming ran on frozen drafts with one seed.
+- **Holdout:**
+  - It is small, synthetic and clean (hand-written ingredient lists and steps, not stage-2 output).
+  - It was written by the same agent that wrote the prompts.
+  - Its error words were single and obvious, and every variant removed them.
+  - It has now been seen.
+- **Scoring:** per-family word lists catch the listed unsupported claims, not every possible one.
+- **Hype items:** they matter only when stage 2 lets hype through. In the frozen live drafts, stage 2 already gave
+  plain titles for the flourished, generic and promotional headlines.
+
+**Decision.** None of V3b, V3c or V3d passed the frozen criteria. No feature was adopted and the importer is unchanged.
+- V3c+guard removed every tested unsupported word but failed to preserve correct wording: an established nonliteral
+  name, supported frying on renames, and filler left in when nothing conflicts.
+- V3d traded three false conflicts for a missed `Air-Fried` and a new false `Meat`.
+- Any further prompt round needs a fresh holdout.
