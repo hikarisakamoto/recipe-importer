@@ -319,6 +319,123 @@ Throwaway loopback-only rootless Podman Mealie v3.31.0 with a fresh data directo
   complete settings object. Re-checked on a second fresh throwaway instance: the stored settings had
   `showAssets: false`, the rendered page had no "Assets" card, and both step pictures still showed in their steps.
 
+### Renaming existing recipes (2026-12-04, recipe-822.15)
+
+Question: can an existing import get a clearer title while its UUID, source, content, media, Inbox receipt and other
+links stay intact? The evidence comes in two kinds, kept apart below: a **source audit** of the pinned v3.31.0 tag
+(read, not executed) and **runtime observations** from one isolated staging run. No live data was read and nothing was
+renamed on the HomeLab.
+
+**Staging setup.** Rootless Podman with
+`ghcr.io/mealie-recipes/mealie@sha256:97e21ac96e9a8d1ee15aaf558ba3f14998936b9d6f334e40ebb4c6c2127dc12f` (v3.31.0),
+`--pull=never`, published only on `127.0.0.1:9927`, fresh SQLite
+database. Users: Mealie's default admin and a synthetic non-admin importer user with `canOrganize`, which owns the
+published and the locked fixture and made every rename. Fixtures, all synthetic:
+- a recipe published with `importer.mealie.publish()`, with a cover and two step pictures;
+- a locked recipe with a category, a tool, nutrition, a note and step→ingredient references;
+- a recipe whose slug serves as the collision target.
+
+The published recipe also got a rating and favourite, a comment, a timeline event, "made it", a meal plan entry, a
+shopping-list item and a share link. Run `20261204T165316Z.46PEK1`: 14 PASS, 4 FAIL, 3 INFO. Its reports and
+snapshots stay in the git-ignored `temporary/822-15/`, not in the repository.
+
+**Source audit (Mealie v3.31.0 tag; paths are relative to the Mealie repository).**
+- **Routes that take a name.** In `mealie/routes/recipe/recipe_crud_routes.py` only four routes accept a recipe body
+  with a name: `PUT /api/recipes/{slug}` (`:706`), bulk `PUT /api/recipes` (`:729`), `PATCH /api/recipes/{slug}`
+  (`:754`) and bulk `PATCH /api/recipes` (`:777`). `{slug}` also accepts the UUID
+  (`mealie/services/recipe/recipe_service.py:193-204`). Duplicating (`:684`) creates a new recipe with a new UUID.
+  The "last made", image and asset routes take no recipe name.
+- **Web UI.** The recipe editor saves the whole recipe with `PUT /api/recipes/<slug from the page address>` and then
+  moves the page to the new slug (`frontend/app/components/Domain/Recipe/RecipePage/RecipePage.vue:470-488`;
+  `updateOne` is a PUT, `frontend/app/lib/api/base/base-clients.ts:71-72`). The recipe data page's owner change sends
+  bulk `PATCH /api/recipes` (`frontend/app/pages/group/data/recipes.vue:446-460`). No UI caller of bulk PUT was found.
+- **One write path.** Each of the four routes ends in `RepositoryRecipes.update` → `entry.update` → the recipe model's
+  `__init__` (`mealie/repos/repository_recipes.py:315-365`; `recipe_service.py:724-741, 764-770`). PATCH keeps only
+  the fields set in the request, then overlays them on a dump of the stored recipe
+  (`mealie/repos/repository_generic.py:259-267`). So a body with only `name` still passes every child list back in.
+- **Slug.** The slug is regenerated only when the name differs from the stored one (`repository_recipes.py:319-320`).
+- **Steps.** The recipe model rebuilds every step whenever `recipe_instructions` is present
+  (`mealie/db/models/recipe/recipe.py:212-213`). `RecipeInstruction` excludes an incoming `id`
+  (`mealie/db/models/recipe/instruction.py:44-50`), so each rebuilt step gets a new `GUID.generate` (`:31`). Its
+  ingredient and note reference links are rebuilt with it (`:53-57`). These two link tables hold the only foreign
+  keys to a step row (`:11`, `:21`). The recipe page uses `step.id` as a render key and for section-title editor
+  state (`frontend/app/components/Domain/Recipe/RecipePage/RecipePageParts/RecipePageInstructions.vue:214-349`).
+- **Ingredient rows.** Their `id` is excluded the same way (`mealie/db/models/recipe/ingredient.py:547-553`). The
+  upstream comment says "ingredient rows are destroyed and recreated on every recipe save" (`:560-562`).
+- **Consequence.** Every successful PUT or PATCH through these routes gives every step a new ID: each UI save, each
+  bulk edit, and the importer's own publish PATCHes. The exclusion is unconditional; no documented route or option
+  keeps the IDs. `dateUpdated` is set on every update (`recipe.py:230`).
+- **Slug-change side effects.** `check_assets` tries to copy a directory named after the old slug. Media live under the
+  UUID, so the copy fails and Mealie logs ERROR `Recipe Directory not Found: <old slug>`
+  (`recipe_service.py:152-161`). A taken slug raises an integrity error, answered with 400 `Recipe already exists`
+  (`recipe_crud_routes.py:153-157`).
+- **Page URLs.** For a logged-in member of the group, `/g/<group>/r/<x>` looks `<x>` up by slug only. If nothing
+  matches, it returns the app with HTTP 404 (`mealie/routes/spa/__init__.py:239-258`, lookup at `:251`). Everyone else
+  takes the public path, which answers 404 for a private recipe or a private group (`:214-236`). By source, an old slug
+  and a UUID page URL therefore both answer HTTP 404 to a logged-in member. Whether the app in that 404 page still
+  shows the recipe was not checked.
+
+**Runtime observations (staging run).**
+- **Stable reads.** For each fixture, two reads by UUID and one by slug were identical (C01).
+- **Linked activity.** The rating changed `rating` and `updatedAt`, and the comment changed `comments`. The favourite,
+  timeline event, "made it", meal plan, shopping list and share link changed no recipe field. None changed
+  `dateUpdated` (C04).
+- **Name-only rename.** `PATCH /api/recipes/<uuid>` with `{"name": "Staging Braised Pork"}` answered 200 with the
+  predicted slug; the response equalled the stored record.
+  - Changed: `name`, `slug`, `dateUpdated`, `updatedAt` and both `recipeInstructions[].id`.
+  - Identical: everything else, including ingredients and their `referenceId`s, step texts, notes, assets, image,
+    settings, tags, extras, `orgURL`, `createdAt` and `dateAdded` (C07, C08).
+- **Same-slug rename.** `Staging Braised Pork!` answered 200 and kept the slug; both step IDs were new again (C14).
+- **Old slug.** `GET /api/recipes/<old slug>` answered 404, not a redirect. This is also the slug at the end of the
+  recipe URL an Inbox receipt stores. The UUID and the new slug answered the same recipe (C10).
+- **Stale editor.** The admin's `PUT /api/recipes/<old slug>` with the pre-rename record answered 404
+  `No Entry Found` and changed nothing (C12).
+- **Collision.** Renaming to `Staging Collision Target` and to `STAGING collision TARGET!` (both give the existing
+  target's slug) answered 400 `Recipe already exists` both times. Neither recipe changed, timestamps included (C13).
+- **Rollback.** Renaming back to the original name restored the original slug.
+  - The receipt's slug answered 200 with the same UUID, and the intermediate slug answered 404.
+  - Against the record before the first rename, only `dateUpdated`, `updatedAt` and the step IDs differed. The steps
+    got new IDs, not their original ones (C15).
+- **Locked recipe.** The owner renamed the locked fixture by UUID and back: 200 twice, still locked, slugs as
+  predicted. Step→ingredient `referenceId`s, category, tool, nutrition, note and settings were unchanged; the step IDs
+  were new after each rename (C17).
+- **Media.** The three cover WebP files and both step pictures were byte-identical under the UUID path after the
+  rename and after the rollback (C09, C15).
+- **Linked records.** The rating, favourite, comment, timeline event, "made it", meal plan entry, shopping-list item
+  and share link kept the UUID. The meal plan, shopping list and share link showed the current slug each time
+  (C10b, C16).
+- **Container log.** Each slug change logged `Recipe Directory not Found: <old slug>` at ERROR, including the
+  importer's own staging-to-final rename during publication. The same-slug rename logged no such line. The two refused
+  collisions logged `SQL Integrity Error on recipe controller action`. Each of these lines appeared twice in a row, and
+  there was no traceback (C19).
+- **Dry-run draft (unmerged).** The draft `retitle` dry run sent only GETs and changed nothing (C06).
+  - It flagged the locked recipe.
+  - It classified the published recipe's rename as ready, and as held when an Inbox receipt links that recipe.
+  - It skipped the locked recipe's rename onto the taken slug.
+  - After the rename and rollback, both reviewed proposals were skipped as drift (C18).
+
+**Limitations.**
+- **Scope.** One run on a fresh SQLite instance with synthetic fixtures. Only the recipes' owner renamed; non-owner
+  and other-household permissions were not tested.
+- **Page check.** The run's only page request was `GET /g/home/r/<old slug>` for the private recipe. It answered HTTP
+  404 `text/html`. The run artifacts did not record whether the request carried a login session.
+  - Without a session, any private recipe answers 404 (`spa/__init__.py:223-231, 245-246`). This request therefore
+    shows nothing about what a logged-in member gets for the old slug or the UUID page URL.
+  - No UUID page URL was requested, and no browser check was made.
+  - The runner now requests these pages with a login cookie, but that version has not run.
+- **Not exercised at runtime.** Bulk PUT/PATCH, UI saves and a successful single PUT were not run, so their step-ID
+  behaviour rests on the source audit only. So does the regeneration of ingredient row IDs: the run's API responses
+  carry no ingredient row ID, only `referenceId`.
+
+**Status.** Under the task's strict acceptance, a rename may change only `name`, `slug` and the update times. No
+supported v3.31.0 path meets that, because every one gives the steps new IDs (source audit; observed for single
+PATCH). Owner decision pending, between two options:
+- accept regenerated step and ingredient row IDs as Mealie-internal keys outside the preserved content and links,
+  with every other check kept exact;
+- do not rename on v3.31.
+
+Nothing was renamed on the HomeLab, and the dry-run draft is not merged.
+
 ### Languages (source review, 2026-11-28)
 
 Recipe output is English only (PROJECT.md §8), so units and foods stay English records (seed the group with English
