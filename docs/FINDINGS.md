@@ -68,8 +68,19 @@ entry at 03:17 UTC (no sudo, no Mealie token). A manual run and a one-off cron r
 healthy again about 18 s after the stop. Restore drill: the archive restored into a throwaway rootless Podman
 Mealie v3.31.0 on the main computer's loopback accepted the importer's token (non-admin, `canOrganize`) and rejected
 the default admin login, so users, secrets and the changed admin password were restored; the container and every
-local copy of the archive were removed afterwards. Retention 14 (owner). The off-box copy waits for the owner's
-choice of destination, so the backups do not yet survive a loss of the HomeLab disk.
+ local copy of the archive were removed afterwards. Retention 14 (owner).
+
+**External-disk copy and restore (2026-12-04, recipe-2ns.24).** A second user crontab entry at 03:47 UTC copies
+finished archives to a private directory on the UUID-pinned ext4 disk, with retention of 14. The first run brought
+the external disk up to six archives; all six checksums passed independently and both archives and checksum files
+were mode `0600`. Running the exact cron command with a minimal environment verified all six without recopying.
+Wrong-UUID and absent-mount checks failed before copying; pruning and corruption handling were exercised with
+synthetic archives.
+
+The newest external archive matched the source SHA-256. A private staging restore verified both Mealie and Inbox
+SQLite databases, populated recipe and job tables, and restored WebP images. Mealie v3.31.0 passed its application
+health check in a disposable container with networking disabled. The Inbox database was checked offline.
+The attached disk protects against internal storage failure; it is in the same HomeLab as the primary copy.
 
 ### Home Import Inbox v0.2.0 (2026-12-03–04, recipe-ryy.8)
 
