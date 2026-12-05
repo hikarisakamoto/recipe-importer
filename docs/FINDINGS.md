@@ -3540,3 +3540,13 @@ Metric typography, cup amounts, and a separate food-doneness temperature were le
 labels, incompatible metadata, qualifiers, and mismatched word amounts were held in checks against the
 synthetic catalog/recipe. Apply and content rollback passed the strict recipe, media, link, and association
 checks again. This does not establish how many of the reported live holds the new matcher will resolve.
+
+**Live backfill.** The revised read-only preview scanned 54 recipes and found three substantive weight
+updates, with no remaining target-unit catalog holds. Each candidate matched a successful import event
+and its archived publication marker, save timestamp, ingredients, and instructions. In an owner-approved
+maintenance window, the Recipe timer was paused and a fresh pre-apply backup was verified by checksum
+on the server, external disk, and operator copy. Three recipes were updated individually. Readback verified
+their names, slugs, UUIDs, links, media, step references, and unrelated content. The changes converted
+three ingredient weights and two corresponding instruction amounts to grams; ambiguous cup and spoon
+amounts were left unchanged. A repeat read-only preview found no further proposals. The timer was
+restored, and both Mealie and Inbox reported healthy.
