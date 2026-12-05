@@ -3587,3 +3587,12 @@ still held. Two historical liquid cases changed as well: an attached pair withou
 `1 cup (8 fl oz) water`, was skipped without a diagnostic and is now reported as an unresolved liquid volume;
 a metric-first pair such as `240 ml (1 cup) milk` is no longer proposed as a spelling-only change. Stored
 ingredient-row equivalents are still not applied to a step that repeats the bare cup or spoon amount.
+
+**Verified library update (2026-12-05).** During an exclusive maintenance window, the importer timer was paused
+and a fresh backup was verified on the HomeLab, on the external disk, and in the operator's private working
+directory. Two recipes were updated through the guarded Mealie API: one oven setting to 191 °C, one reviewed
+poultry endpoint to at least 74 °C at the thickest point, and one broiler setting to 260 °C. Both strict
+readbacks verified recipe content, existing links, and managed media, with only the intended changes and
+Mealie's expected timestamp and internal row-ID updates. A fresh scan listed 54 recipes with no new proposals
+and no Fahrenheit diagnostics in eligible rows. Five recipes failed eligibility guards, and the eligible
+rows still had 106 unresolved liquid-volume diagnostics. Both services returned healthy and the timer resumed.
