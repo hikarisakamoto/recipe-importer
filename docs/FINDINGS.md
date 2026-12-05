@@ -3491,3 +3491,36 @@ The V3d session held the GPU lock for 88 s for 137 naming requests, including te
   name, supported frying on renames, and filler left in when nothing conflicts.
 - V3d traded three false conflicts for a missed `Air-Fried` and a new false `Meat`.
 - Any further prompt round needs a fresh holdout.
+
+## 2026-12-05 — Historical metric backfill in Mealie 3.31.0 (`recipe-a9h`)
+
+**Setup.** Started at signed v0.2.2 (`962446e`) and used that release's normalizer. Audited the exact Mealie
+3.31.0 source and the pinned rename staging runner from `recipe-822.15`. Ran a fresh, rootless Podman container
+from the locally cached image
+`ghcr.io/mealie-recipes/mealie@sha256:97e21ac96e9a8d1ee15aaf558ba3f14998936b9d6f334e40ebb4c6c2127dc12f`
+on loopback, with a synthetic importer account, an actual publisher receipt, cover variants, a step frame,
+ingredient and note step references, a substitution, and linked user activity. No production service or
+configuration was used. The staging runner and detailed snapshots are local ignored scratch artifacts.
+
+**Results.**
+
+- Preview issued only authenticated GETs. In the fixture, it proposed `1 lb → 453.592 g`,
+  `1 l → 1000 mL`, and `350 °F → 177 °C`; the ambiguous cup ingredient and cup instruction were left alone.
+- The tool refused a wrong UUID, wrong archive digest, changed proposal values, a backup containing an unlisted
+  asset, a possibly edited recipe timestamp, missing ingredient evidence, and ambiguous instruction wording.
+  The pinned service's `check_assets` cleans unlisted files after PATCH even when the slug does not change;
+  comparing the backup inventory avoids knowingly triggering that deletion.
+- Real CLI apply and rollback passed exact readback apart from expected changes. Recipe UUID, name, slug,
+  privacy, full unrelated content, all four managed media files, and both step association types survived.
+  The share, comment, timeline, meal-plan, shopping-list, rating, and favourite links survived. Each write
+  replaced both instruction IDs and all four internal ingredient row IDs (the latter checked with read-only
+  SQLite queries in the disposable container). Stable ingredient reference IDs and links stayed unchanged.
+- Reusing the apply manifest was refused; a fresh preview did not offer another write. A real recipe lock
+  was held in preview; rollback refused a recipe changed after its receipt. Content rollback restored the
+  before snapshot apart from timestamps and regenerated child IDs.
+- The full locked suite passed on Python 3.12 and 3.14 (1,548 tests each).
+
+**Limits.** Mealie lacks an atomic precondition for recipe PATCH and an authoritative history of every edit.
+The [operator workflow](METRIC-BACKFILL.md) requires independent review, a fresh verified backup and an
+exclusive writer window. Staging verified API content rollback, not a full instance restore. The fixture
+does not quantify live eligibility.
