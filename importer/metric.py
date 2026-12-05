@@ -26,6 +26,12 @@ _FIXED = {
     "l": (1000, r"l|lit(?:ers?|res?|ros?)"),
     "us fl oz": (29.5735295625, r"U\.?S\.?\s+(?:fl\.?\s*oz|fluid ounces?)"),
     "imperial fl oz": (28.4130625, r"(?:imperial|UK)\s+(?:fl\.?\s*oz|fluid ounces?)"),
+    "us liquid pint": (473.176473, r"U\.?S\.?\s+liquid\s+pints?"),
+    "us liquid quart": (946.352946, r"U\.?S\.?\s+liquid\s+quarts?"),
+    "us liquid gallon": (3785.411784, r"U\.?S\.?\s+liquid\s+gallons?"),
+    "imperial pint": (568.26125, r"imperial\s+pints?"),
+    "imperial quart": (1136.5225, r"imperial\s+quarts?"),
+    "imperial gallon": (4546.09, r"imperial\s+gallons?"),
 }
 _ALIASES = {
     **{key: aliases for key, (_, aliases) in reversed(_FIXED.items())},
@@ -40,12 +46,23 @@ _ALIASES = {
     "other volume": r"pints?|quarts?|gallons?|pts?|qts?|gal",
 }
 _CUP_SPOON = {"cup", "tbsp", "tsp"}
+# Only explicitly named measuring systems. No convention is inferred from
+# language, creator location, ingredient name, or the bare word "cup".
+_REGION = r"US customary|Australian|metric"
+_CUP_SPOON_LABEL = "|".join(_ALIASES[u] for u in ("cup", "tbsp", "tsp"))
+_REGIONAL_UNIT = re.compile(rf"(?P<region>{_REGION})\s+(?P<base>{_CUP_SPOON_LABEL})", re.I)
+_CONVENTIONAL_ML = {
+    "us customary": {"cup": 236.5882365, "tbsp": 14.78676478125, "tsp": 4.92892159375},
+    "australian": {"cup": 250, "tbsp": 20, "tsp": 5},
+    "metric": {"cup": 250, "tbsp": 15, "tsp": 5},
+}
 _MASS = {"g", "kg", "mg", "lb", "oz wt"}
 _TEMPERATURE = {"°C", "°F", "degrees"}
 _PRIMARY = {"g", "ml", "°C"}
 _AMBIGUOUS_VOLUME = {*_CUP_SPOON, "oz", "fl oz", "other volume"}
 _UNITS = {key: re.compile(value, re.I) for key, value in _ALIASES.items()}
-_UNIT = "|".join(f"(?:{value})" for value in _ALIASES.values())
+_UNIT = "|".join([rf"(?:(?:{_REGION})\s+(?:{_CUP_SPOON_LABEL}))",
+                  *(f"(?:{value})" for value in _ALIASES.values())])
 _STEP_UNIT = rf"{_UNIT}|(?-i:[CF])"
 _NUMBER = r"[−-]?(?:\d+(?:[.,]\d+)*|[.,]\d+)(?:\s*/\s*\d+|\s+\d+\s*/\s*\d+|\s*[¼-¾⅐-⅞])?|[¼-¾⅐-⅞]"
 _SEP = r"\s*(?:[-–—~〜]|\bto\b)\s*"
@@ -83,7 +100,8 @@ _PAIR = re.compile(
 )
 _LIQUID = re.compile(
     r"(?:(?:cold|warm|hot|boiling|whole|vegetable|chicken|beef|fish|light|dark|unsalted|fresh)\s+)*"
-    r"(?:water|milk|(?:[\w-]+ )?oil|soy sauce|broth|stock|vinegar|(?:[\w-]+ )?juice|wine|beer|mirin|honey)",
+    r"(?:water|milk|(?:(?:olive|canola|sunflower|sesame|avocado|peanut|coconut|neutral)\s+)?oil|"
+    r"soy sauce|broth|stock|vinegar|(?:(?:lemon|lime|orange|apple)\s+)?juice|wine|beer|mirin|honey)",
     re.I,
 )
 _THERMAL = re.compile(
@@ -91,17 +109,23 @@ _THERMAL = re.compile(
     re.I,
 )
 _ANGLE = re.compile(r"\b(?:turn|rotate|angle|tilt|fold|bend)\w*\b", re.I)
-_INGREDIENT_END = r"(?=$|\s*[,.;!?)]|\s+(?:and|or|to|into|until|then|in|over)\b)"
+_INGREDIENT_END = r"(?=$|\s*[,.;!?)]|\s+(?:and|or|to|into|until|then|in|over|with)\b)"
 _PREPARATION = re.compile(
     rf"\b(?:{_QUALIFIER}|sifted|chopped|diced|minced|shredded|grated|ground|melted|softened|whipped|drained)\b",
     re.I,
 )
 # Keep link destinations, bare URLs, code spans and existing timestamp links intact.
 _PROTECTED = re.compile(r"`[^`]*`|\[[^\]\n]*\]\([^)\n]*\)|https?://[^\s<>]+", re.I)
+_OVEN_SETTING = re.compile(
+    r"\b(?:(?:bake|roast|broil|air[- ]fry)\s+at|(?:preheat|heat|set)\s+(?:(?:the|your|an?)\s+)?"
+    r"(?:oven|air[- ]fryer)\s+(?:to|at))\s*$", re.I,
+)
 
 
 def _unit(text: str) -> str:
     text = text.rstrip(".")
+    if regional := _REGIONAL_UNIT.fullmatch(text):
+        text = regional["base"]
     if text in {"C", "F"}:
         return "°" + text
     return next((key for key, pattern in _UNITS.items() if pattern.fullmatch(text)), "")
@@ -202,6 +226,12 @@ def _from_measure(measure: _Measure, capacity: float | None = None) -> _Metric |
     return _convert(measure.unit, measure.amount, measure.upper, capacity)
 
 
+def _estimate(metric: _Metric) -> _Metric:
+    # Three significant digits are ample for a conventional kitchen measure.
+    return _Metric(metric.unit, float(f"{metric.amount:.3g}"),
+                   float(f"{metric.upper:.3g}") if metric.upper is not None else None, approximate=True)
+
+
 def _per_measure(text: str, unit: str) -> float | None:
     if match := _PER_MEASURE.match(text):
         if not match["per"] or _unit(match["per"]) == unit:
@@ -238,6 +268,32 @@ def _capacity(unit: str, local: str, definitions: list[tuple[str, float, bool]])
     if len(values) == 1 and any(key == unit and whole_line for key, _, whole_line in definitions):
         return next(iter(values))
     return None
+
+
+def _liquid_capacity(unit, local, definitions, label):
+    capacity = _capacity(unit, local, definitions)
+    if capacity is not None:
+        return capacity, False
+    # Conflicting or incomplete source capacities are a hold, not a reason to
+    # fall back to a convention.
+    if any(key == unit for key, _, _ in [*_capacities(local), *definitions]):
+        return None, False
+    if regional := _REGIONAL_UNIT.fullmatch(label):
+        return _CONVENTIONAL_ML[regional["region"].lower()][unit], True
+    return None, False
+
+
+def _region(label):
+    match = _REGIONAL_UNIT.fullmatch(label)
+    return match["region"].lower() if match else None
+
+
+def _liquid_mention(after):
+    return re.match(rf"\s+(?:of\s+)?{_LIQUID.pattern}{_INGREDIENT_END}", after, re.I)
+
+
+def _unresolved_volume_pair(after):
+    return re.match(rf"\s*(?:\(|=|\|)\s*(?:{_APPROX}\s*)?{_ML}", after, re.I) is not None
 
 
 def _pairs(text: str, measures: list[_Measure]) -> Iterator[tuple[_Measure, _Measure, re.Match[str], int]]:
@@ -317,8 +373,13 @@ def _ingredient(
     row: Ingredient, original: str, definitions: list[tuple[str, float, bool]],
 ) -> tuple[Ingredient, str | None]:
     unit = _unit((row.unit or "").strip())
-    if row.quantity is None or not unit:
+    liquid = _LIQUID.fullmatch(row.name.strip())
+    if row.quantity is None:
         return row, None
+    stated = f"{row.quantity:g} {row.unit or ''}".rstrip()
+    volume_warning = f"Check liquid volume for {row.name}: no evidenced mL for {stated}."
+    if not unit:
+        return row, volume_warning if liquid else None
 
     measures = _measurements(original)
     selected = [m for m in measures if m.unit == unit and _same_amount(m, row.quantity)]
@@ -369,7 +430,8 @@ def _ingredient(
             for values in by_unit.values():
                 notes = _add_note(notes, next(iter(values)).text())
             notes = _metric_note(notes, primary, chosen, original)
-            return row.model_copy(update={"quantity": primary.amount, "unit": primary.unit, "notes": notes}), None
+            result = row.model_copy(update={"quantity": primary.amount, "unit": primary.unit, "notes": notes})
+            return result, volume_warning if liquid and primary.unit != "mL" else None
         return row, f"Check metric measurement for {row.name}: conflicting equivalents in its source wording."
 
     # Preserve the range convention of the contract (lower bound in quantity, full range in notes).
@@ -378,8 +440,15 @@ def _ingredient(
                   and _same_amount(m, row.quantity)]
         chosen = ranges[0] if len(ranges) == 1 else None
     capacity = None
-    if unit in _CUP_SPOON and _LIQUID.fullmatch(row.name.strip()):
-        capacity = _capacity(unit, original, definitions)
+    conventional = False
+    if unit in _CUP_SPOON and liquid and chosen:
+        capacity, conventional = _liquid_capacity(unit, original, definitions, chosen.match["unit"])
+        remaining = chosen.match.string[chosen.match.end():]
+        mention = _liquid_mention(remaining)
+        if (_unresolved_volume_pair(remaining) and not _per_measure(remaining, unit)
+                or mention and (_unresolved_volume_pair(remaining[mention.end():])
+                                or _PREPARATION.match(remaining[mention.end():].lstrip(" ,(")))):
+            capacity = None
         if any(qualifier.lower() != "level" for qualifier in re.findall(rf"\b{_QUALIFIER}\b", notes or "", re.I)):
             capacity = None
     metric = None
@@ -392,11 +461,17 @@ def _ingredient(
             amount = chosen.amount if chosen and unit not in {"g", "ml", "°C"} else row.quantity
             metric = _convert(unit, amount, chosen.upper if chosen else None, capacity)
     if metric is not None and metric.amount >= 0:
+        if conventional:
+            metric = _estimate(metric)
         if unit in _CUP_SPOON:
             notes = _add_note(notes, chosen.text if chosen else f"{row.quantity:g} {row.unit}")
         if chosen and (metric.unit != row.unit or metric.amount != row.quantity):
-            approximate = chosen.match.string == original and _approximate(original, chosen)
+            approximate = metric.approximate or (chosen.match.string == original and _approximate(original, chosen))
             notes = _metric_note(notes, _Metric(metric.unit, metric.amount, metric.upper, approximate), chosen, original)
+        if liquid and metric.unit == "g" and not any(
+            item.unit == "ml" for item in _measurements(notes or "", rendered=True)
+        ):
+            return row.model_copy(update={"quantity": metric.amount, "unit": metric.unit, "notes": notes}), volume_warning
         return row.model_copy(update={"quantity": metric.amount, "unit": metric.unit, "notes": notes}), None
     name = f"{row.name} ({row.section})" if row.section else row.name
     return row, f"Check metric measurement for {name}: no reliable conversion for {row.quantity:g} {row.unit}."
@@ -405,6 +480,7 @@ def _ingredient(
 def _instruction(
     text: str, linked_frames: list[str], definitions: list[tuple[str, float, bool]],
     equivalents: list[tuple[str, _Measure, _Metric | None]],
+    *, historical: bool = False, sent_evidence: Sequence[str] | None = None,
 ) -> tuple[str, list[str]]:
     protected = [match.span() for match in _PROTECTED.finditer(text)]
     measures = [m for m in _measurements(text, rendered=True)
@@ -423,6 +499,23 @@ def _instruction(
             conflicts.append((start, end))
             warnings.append(f'conflicting equivalents in "{text[start:end]}".')
             continue
+        if historical:
+            # Only a plain, explicitly attached liquid equivalent can be
+            # rendered as a pair in a historical edit.
+            liquid_pair = (first.unit in _CUP_SPOON and second.unit == "ml"
+                           or first.unit == "ml" and second.unit in _CUP_SPOON)
+            if (not liquid_pair or pair["join"] != "(" or first.qualifier or second.qualifier
+                    or not (_LIQUID.fullmatch(pair["name"].strip()) or
+                            not pair["name"].strip() and _liquid_mention(text[end:]))):
+                conflicts.append((start, end))
+                continue
+            rest = text[end:]
+            if not pair["name"].strip() and (mention := _liquid_mention(rest)):
+                rest = rest[mention.end():]
+            if re.match(r"\s*(?:(?:or|ou)\b|[=|/])", rest, re.I):
+                conflicts.append((start, end))
+                warnings.append(f'liquid volume: alternative follows "{text[start:end]}".')
+                continue
         if (first.upper is None) != (second.upper is None):
             continue
         if pair["name"].strip() and pair["join"].lower() in {"or", "ou", "/"}:
@@ -451,6 +544,31 @@ def _instruction(
             before = re.split(r"[;.!?]", text[:start])[-1]
             after = text[end:]
             clause = before + re.split(r"[;.!?]", after)[0]
+            liquid = _liquid_mention(after)
+            parenthetical = re.match(r"\s*\([^()]*\)", after)
+            measured_liquid = liquid or (parenthetical and _liquid_mention(after[parenthetical.end():]))
+            if historical:
+                if measure.unit in _PRIMARY:
+                    if measure.unit == "g" and liquid and not _unresolved_volume_pair(after[liquid.end():]):
+                        warnings.append(f'liquid volume: no evidenced mL for "{measure.text}{liquid[0]}".')
+                    continue
+                if measure.unit == "°F":
+                    if (measure.match["unit"] == "F" or not _OVEN_SETTING.search(before)
+                            or not re.match(r"\s*(?:for\b|until\b|,\s*then\b|[.!?;]|$)", after, re.I)
+                            or re.search(r"\bor\b|[=|]", clause, re.I)
+                            and any(item.unit in _TEMPERATURE for item in _measurements(clause))):
+                        continue
+                elif (re.search(r"[=|]|\b(?:or|ou)\b", clause, re.I)
+                      or measure.qualifier or _LIMIT.search(before)):
+                    if measured_liquid:
+                        warnings.append(f'liquid volume: qualifier or alternative needs review for "{measure.text}".')
+                    continue
+                elif measure.unit not in {*_FIXED, *_CUP_SPOON}:
+                    if measured_liquid or measure.unit in {"fl oz", "other volume"}:
+                        warnings.append(f'liquid volume: no reliable mL conversion for "{measure.text}".')
+                    else:
+                        warnings.append(f'no reliable conversion for "{measure.text}".')
+                    continue
             thermal = list(_THERMAL.finditer(before))
             angles = list(_ANGLE.finditer(before))
             if measure.unit in _TEMPERATURE and angles and (not thermal or angles[-1].start() > thermal[-1].start()):
@@ -459,6 +577,7 @@ def _instruction(
                 continue
             capacity = None
             metric = None
+            conventional = False
             thermal_unit = measure.unit
             if measure.unit in _CUP_SPOON:
                 matches = {
@@ -466,15 +585,22 @@ def _instruction(
                     if measure.unit == source.unit and measure.amount == source.amount
                     and measure.upper == source.upper
                     and measure.qualifier == source.qualifier
+                    and _region(measure.match["unit"]) == _region(source.match["unit"])
                     and (mention := re.match(rf"\s+(?:of\s+)?{re.escape(name)}{_INGREDIENT_END}", after, re.I))
                     and not _PREPARATION.match(after[mention.end():].lstrip(" ,("))
                 }
                 if len(matches) == 1:
                     metric = next(iter(matches))
-                if _PER_MEASURE.match(after):
+                per = _PER_MEASURE.match(after)
+                if per and (not historical or _liquid_mention(after[per.end():])):
                     capacity = _per_measure(after, measure.unit)
-                elif not matches and re.match(rf"\s+(?:of\s+)?{_LIQUID.pattern}{_INGREDIENT_END}", after, re.I):
-                    capacity = _capacity(measure.unit, clause, definitions)
+                elif (not matches and liquid and not _unresolved_volume_pair(after[liquid.end():])
+                      and not _PREPARATION.match(after[liquid.end():].lstrip(" ,("))):
+                    capacity, conventional = _liquid_capacity(measure.unit, clause, definitions, measure.match["unit"])
+                    if conventional and sent_evidence is not None and not any(
+                        re.search(rf"(?<!\w){re.escape(measure.text)}(?!\w)", line, re.I) for line in sent_evidence
+                    ):
+                        capacity, conventional = None, False
             if measure.unit == "degrees" and measure.amount is not None:
                 # An explicit scale in the step's linked recipe frame can disambiguate
                 # matching numerals. Neither language nor a plausible oven setting can.
@@ -488,8 +614,16 @@ def _instruction(
                     metric = _convert(thermal_unit, measure.amount, measure.upper)
             metric = metric or _from_measure(measure, capacity)
             if metric is None:
-                warnings.append(f'no reliable conversion for "{measure.text}".')
+                prefix = "liquid volume: " if historical and measured_liquid else ""
+                warnings.append(f'{prefix}no reliable conversion for "{measure.text}".')
                 continue
+            if liquid and metric.unit == "g" and not _unresolved_volume_pair(after[liquid.end():]):
+                prefix = "liquid volume: " if historical else ""
+                warnings.append(f'{prefix}no evidenced mL for "{measure.text}{liquid[0]}".')
+                if historical:
+                    continue
+            if conventional:
+                metric = _estimate(metric)
             if measure.match["unit"] == metric.unit:
                 continue
             replacement = metric.text(round_temperature=thermal_unit == "°F")
@@ -575,7 +709,9 @@ def normalize_measurements(
     for number, step in enumerate(steps, 1):
         linked_frames = [frame for time in {step.timestamp_seconds, step.image_timestamp_seconds}
                          for frame in frame_lines.get(time, [])]
-        instruction, unresolved = _instruction(step.instruction, linked_frames, definitions, equivalents)
+        instruction, unresolved = _instruction(
+            step.instruction, linked_frames, definitions, equivalents, sent_evidence=sent_evidence,
+        )
         new_steps.append(step.model_copy(update={"instruction": instruction}))
         warnings.extend(f"Check metric measurement in step {number}: {problem}" for problem in unresolved)
     return rows, new_steps, warnings, supported_metric

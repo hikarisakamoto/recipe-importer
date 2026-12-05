@@ -3550,3 +3550,30 @@ their names, slugs, UUIDs, links, media, step references, and unrelated content.
 three ingredient weights and two corresponding instruction amounts to grams; ambiguous cup and spoon
 amounts were left unchanged. A repeat read-only preview found no further proposals. The timer was
 restored, and both Mealie and Inbox reported healthy.
+
+### Historical instruction temperatures and liquid volumes (recipe-0lh)
+
+The historical preview previously held a whole instruction when any measurement in it was ambiguous.
+The new preview can convert an explicit 375 °F oven setting to 191 °C while leaving an adjacent
+unresolved tablespoon amount untouched. Remaining explicit Fahrenheit temperatures and unresolved
+quantified liquids are counted separately and linked to exact private review text. An operator can
+preview a single exact Fahrenheit-span replacement for one UUID. The agreed chicken endpoint,
+`at least 74 °C at the thickest point`, requires this path; the general preview holds the original
+`155°F-165°F` doneness range. The existing snapshot, media, backup, journal, and rollback checks also
+cover the replacement.
+
+Future draft validation already runs instruction temperature normalization. On the synthetic chicken
+text, the released arithmetic converts the original range to `68–74 °C`; it does not distinguish an
+oven setting from a food endpoint or validate doneness. This work does not change future food-safety
+policy. Future drafts and historical instructions share the liquid volume rules. They prefer explicit
+source totals or capacities, convert fixed volumes, and mark explicitly named US customary, metric, or
+Australian cup/spoon estimates as approximate. Historical structured rows require an exact volume in
+the retained quote because their existing notes cannot be changed. Unsupported or ambiguous amounts
+stay visible for review; this is not a general liquid classifier or a density lookup.
+
+In rootless Podman with the pinned Mealie 3.31.0 image, a synthetic round trip exercised the real
+publisher and unit seeder, GET-only general and targeted previews, the exact chicken replacement with
+timestamp and frame suffix, mixed-oven and liquid updates, fresh archive checks (including an actual
+orphan asset), and CLI apply and rollback. Full content and associated links matched the expected
+snapshots; both saves regenerated child IDs and retained ingredient and note references. Re-evaluating
+the resulting content returned no new proposals. No production service or private recipe was used.

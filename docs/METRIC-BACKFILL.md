@@ -18,11 +18,14 @@ Preview uses authenticated GETs exclusively. It prints counts and the manifest's
 include the UUID, full before snapshot, exact proposed changes, held rows with reasons, and media checksums.
 A held row is omitted from the proposal even when another row of the same recipe qualifies. No entry is
 approved by preview. Treat reported inventory drift as a reason to run a fresh preview.
-Use a fresh format-2 manifest; this version does not accept earlier manifests or receipts.
+Use a fresh format-3 manifest. For recovery from an earlier receipt, use the reviewed checkout that produced it.
 Held rows identify the ingredient reference or step ID and include zero-based indexes. Ingredient holds also
 list any steps that explicitly reference them. An empty list means no stored link; review the other steps in
 the recipe for unresolved directions too. The printed `targetUnitHolds` totals distinguish missing,
 ambiguous, and incompatible `g` and `mL` targets without exposing recipe content.
+The `unresolved` counts report explicit Fahrenheit temperatures and unresolved measured liquid volumes
+separately. Their exact measurement and step text, or structured ingredient and original quote, stay in the
+private manifest, including on recipes without a proposal. A recipe-level hold can prevent row-level review.
 
 Authorize only a recipe whose identity and lack of prior content edits you can corroborate independently,
 for example with the original import record and retained evidence. Verify the proposed amounts and instruction
@@ -33,18 +36,48 @@ creation. The timestamp is an exclusion heuristic: Mealie does not expose a comp
 inside that window can go undetected, and a slow original publication can be held. The stored publication key
 is a marker, not a verifiable digest of the current recipe.
 
-The workflow uses the v0.2.2 normalizer with fixed unit definitions and no recovered source substitutions.
+The workflow shares the draft normalizer's unit definitions and does not recover missing source substitutions.
 Ingredient lines must retain one matching quoted amount, an unambiguous catalog unit, and an existing metric
 target unit. `one` through `four` and `half a` also qualify when the entire quote names the exact stored food
 and unit, the structured quantity agrees, and there is no separate ingredient note to reconcile. The quote
 itself stays intact. A target must be a single compatible catalog entry using only the canonical symbol or
 exact English name(s), including Mealie's seeded `gram` and `milliliter`. The tool never creates units.
 
-Cups/spoons, unspecified ounces or temperatures, and conflicting alternatives are held. Formatting-only
-changes like `200 ml` → `200 mL` are not proposed. Fahrenheit conversion is limited to explicit oven or
-air-fryer settings; food doneness and internal temperatures stay held. Instruction text with unrecognized
-markup is held; exact publisher-generated timestamp and image suffixes are preserved. Decline the whole UUID
-if converting only the proposed rows would make the recipe inconsistent. Do not edit the manifest to select rows.
+For recognized liquids, explicit source equivalents or measuring capacities take priority. A bare cup, spoon,
+ounce, or pint is not a conversion standard. Named measuring conventions (US customary, metric, Australian)
+can add an **approximate** mL amount alongside an instruction's cup or spoon measurement. A historical
+ingredient row can change only if its original quote ties an exact volume to the same food and amount;
+conventional estimates on these rows are held because this workflow cannot change notes to mark them
+approximate. The tool does not infer a density or quantify splashes or to-taste amounts. Liquid detection is
+conservative and incomplete; review ambiguous wording and liquids the matcher might miss.
+
+Formatting-only changes like `200 ml` → `200 mL` are not proposed. An independently explicit oven or air-fryer
+setting can convert even when a different amount in the step is held. Food doneness and internal temperatures
+remain visible for review. Instruction text with unrecognized markup is held; exact publisher-generated
+timestamp and image suffixes are preserved. Decline the whole UUID if partial conversion would make the
+recipe inconsistent. Do not edit the manifest to select rows.
+
+### Optional: preview an explicitly reviewed temperature replacement
+
+Create `$work/step-replacement.json` with mode 600 using the UUID and **one-based** step number the operator
+confirmed against the private general preview. For the agreed poultry correction the file has this shape
+(replace `<reviewed-uuid>`):
+
+```json
+{"uuid":"<reviewed-uuid>","step":10,"before":"155°F-165°F","after":"at least 74 °C at the thickest point"}
+```
+
+```bash
+uv run --locked python -m importer.metric_backfill preview \
+  --step-replacement "$work/step-replacement.json" --output "$work/targeted-manifest.json"
+```
+
+This GET-only preview targets one eligible UUID. The original temperature must be one unique, exact unresolved
+Fahrenheit measurement in that step. The new text must be a Celsius value with only the optional `at least`
+and `at the thickest point` qualifiers. This is a human-approved change to guidance, not a numerical
+conversion or automatic poultry rule. Check the full before/after text and all other proposals for the UUID.
+If approved, use the targeted manifest and its own digest in the ordinary apply command. Its verified receipt
+includes the exception for guarded rollback.
 
 ## 2. Establish the write window and backup
 

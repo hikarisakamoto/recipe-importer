@@ -21,10 +21,10 @@ import httpx
 
 from importer import mealie, metric
 from importer.config import ConfigError, load_config
-from importer.recipe import Ingredient, Step, timestamp_link, youtube_url
+from importer.recipe import Ingredient, timestamp_link, youtube_url
 
 VERSION = "3.31.0"
-FORMAT = 2
+FORMAT = 3
 MEASURE_FIELDS = ("quantity", "unit")
 LISTS = ("recipeIngredient", "recipeInstructions")
 SHA = re.compile(r"[0-9a-f]{64}")
@@ -36,14 +36,14 @@ TARGET_LABELS = {
     "mL": {"ml", "milliliter", "milliliters", "millilitre", "millilitres"},
 }
 WORD_AMOUNTS = {"half a": "0.5", "one": "1", "two": "2", "three": "3", "four": "4"}
-OVEN_SETTING = re.compile(
-    r"\b(?:(?:bake|roast|broil)\s+at|(?:preheat|heat|set)\s+(?:the\s+|your\s+)?"
-    r"(?:oven|air fryer)\s+(?:to|at))\s*$", re.I,
-)
+REVIEWED_CELSIUS = re.compile(r"(?:at least )?[1-9]\d{0,2}(?:\.\d)? °C(?: at the thickest point)?")
 SOURCE_STANDARDS = {
     "lb": ("pound", 1), "oz wt": ("ounce", 1), "kg": ("kilogram", 1), "mg": ("gram", .001),
     "g": ("gram", 1), "ml": ("milliliter", 1), "cl": ("milliliter", 10), "dl": ("milliliter", 100),
     "l": ("liter", 1), "us fl oz": ("fluid_ounce", 1),
+    # Pinned Mealie's inferred catalog metadata is accepted for identity only.
+    # It never supplies the capacity of a recipe's cup or spoon.
+    "cup": ("cup", 1), "tbsp": ("fluid_ounce", .5), "tsp": ("fluid_ounce", 1 / 6),
 }
 
 
@@ -190,32 +190,59 @@ def _hold(reason, **details):
     return None, {"reason": reason, **details}
 
 
+def _quoted_liquid(original, measures, selected, name):
+    if (len(measures) != 2 or measures[0] is not selected or measures[1].unit != "ml"
+            or original[:selected.match.start()].strip()):
+        return False
+    for first, _, pair, end in metric._pairs(original, measures):
+        if first is selected:
+            return (pair["name"].strip().casefold().removeprefix("of ") == name.casefold()
+                    and not original[end:].strip(" .")
+                    or not pair["name"].strip() and re.fullmatch(
+                        rf"\s+(?:of\s+)?{re.escape(name)}\.?\s*", original[end:], re.I) is not None)
+    if capacity := metric._PER_MEASURE.match(original[selected.match.end():]):
+        return re.fullmatch(rf"\s+(?:of\s+)?{re.escape(name)}\.?\s*",
+                            original[selected.match.end() + capacity.end():], re.I) is not None
+    return False
+
+
 def _ingredient_change(row, units):
+    food = row["food"]
+    liquid = food is not None and metric._LIQUID.fullmatch(food["name"].strip())
+    volume_hold = _hold("quantified liquid has no evidenced mL")
     if row["unit"] is None:
-        return None, None
+        return volume_hold if liquid and row["quantity"] else (None, None)
     name = row["unit"]["name"]
     source_unit = metric._unit(name)
+    if liquid and source_unit in metric._MASS:
+        return volume_hold
     if source_unit in {"g", "ml"}:
         return None, None
-    if source_unit not in metric._FIXED:
+    if not (source_unit in metric._FIXED or liquid and source_unit in metric._CUP_SPOON):
+        if liquid and row["quantity"]:
+            return volume_hold
         return _hold("unit is not an unambiguous fixed measure")
     source = row["unit"]
     catalog_matches = [unit for unit in units if mealie.name_key(name) in _unit_names(unit)]
     declared = source["standardUnit"], source["standardQuantity"]
     if (len(catalog_matches) != 1
             or {key: value for key, value in catalog_matches[0].items() if key != "groupId"} != source
-            or any(metric._unit(label) != source_unit for label in _unit_names(source))
+             or any((metric._unit(label) != source_unit or metric._region(label) is not None)
+                    and (source_unit, label) != ("cup", "c")
+                    for label in _unit_names(source))
             or declared != (None, None) and declared != SOURCE_STANDARDS.get(source_unit)):
         return _hold("source unit catalog needs review")
     quantity, original = row["quantity"], row["originalText"]
     if (not row["food"] or row["referencedRecipe"] is not None or not isinstance(original, str)
             or type(quantity) not in (int, float) or not math.isfinite(quantity) or quantity <= 0):
         return _hold("missing structured ingredient evidence")
-    evidence = _ingredient_evidence(original, source_unit, row["food"])
+    evidence = _ingredient_evidence(original, source_unit, food) if source_unit in metric._FIXED else original
     measures = metric._measurements(evidence)
     matches = [measure for measure in measures if measure.unit == source_unit and measure.amount == quantity]
-    if (len(measures) != 1 or len(matches) != 1 or matches[0].match["upper"] or matches[0].qualifier
-            or re.search(r"[;=|]|\b(?:or|ou)\b", original, re.I)):
+    capacity_measure = source_unit in metric._CUP_SPOON
+    if (len(matches) != 1 or matches[0].match["upper"] or matches[0].qualifier
+            or re.search(r"[;|]|\b(?:or|ou)\b", original, re.I)
+            or not capacity_measure and (len(measures) != 1 or "=" in original)):
         return _hold("missing or ambiguous original amount")
     # Notes are preserved verbatim. Keep rows with a separate measurement, range, or qualifier for review.
     note = row["note"] or ""
@@ -226,9 +253,16 @@ def _ingredient_change(row, units):
         {"name": row["food"]["name"], "quantity": quantity, "unit": name, "notes": row["note"],
          "section": row["title"], "optional": False, "originalText": evidence}, by_name=True,
     )
-    converted, _, warnings, _ = metric.normalize_measurements([ingredient], [], [])
+    converted, _, warnings, _ = metric.normalize_measurements([ingredient], [], [evidence])
     result = converted[0]
-    if warnings or result.notes != ingredient.notes or result.unit not in TARGETS:
+    if capacity_measure:
+        # The original quote already retains the cup/spoon. PATCH cannot add a
+        # note for rounding, bounds, or a conventional estimate.
+        if (warnings or result.unit != "mL" or not _quoted_liquid(original, measures, matches[0], food["name"])
+                or result.notes not in {ingredient.notes, metric._add_note(ingredient.notes, matches[0].text)}
+                or metric._LIMIT.search(original[:matches[0].match.start()])):
+            return volume_hold
+    elif warnings or result.notes != ingredient.notes or result.unit not in TARGETS:
         return _hold("no lossless fixed ingredient conversion")
     if (result.quantity, result.unit) == (quantity, name):
         return None, None
@@ -241,12 +275,10 @@ def _ingredient_change(row, units):
     return {"quantity": new_quantity, "unit": unit}, None
 
 
-def _step_change(text, recipe, assets):
-    if text is None:
-        return None, None
+def _step_body(text, recipe):
     # Slice off only the publisher's exact suffixes; protect every byte of links and images.
     body = text
-    for asset in assets:
+    for asset in recipe["assets"]:
         suffix = (f'\n\n<img src="/api/media/recipes/{recipe["id"]}/assets/{asset["fileName"]}" '
                   f'width="100%" alt="{asset["name"]}">')
         if body.endswith(suffix):
@@ -256,57 +288,77 @@ def _step_change(text, recipe, assets):
         suffix = " " + timestamp_link(recipe["extras"]["youtubeId"], int(link[1]))
         if body.endswith(suffix):
             body = body.removesuffix(suffix)
+    return body
+
+
+def _step_change(text, recipe, replacement):
+    if text is None:
+        _require(replacement is None, "reviewed step has no text")
+        return None, []
+    body = _step_body(text, recipe)
     if re.search(r"[\n\r<>`\\\[\]_*&]|://", body):
-        return _hold("step markup needs review")
-    measures = metric._measurements(body, rendered=True)
-    if not measures:
-        return None, None
-    if (any(metric._pairs(body, measures)) or re.search(r"[=|]|\b(?:or|ou)\b", body, re.I)
-            or any(measure.qualifier or measure.unit not in {*metric._FIXED, "°C", "°F"}
-                   or measure.match["unit"] in {"C", "F"} for measure in measures)):
-        return _hold("step alternatives or qualifiers need review")
-    if all(measure.unit in {"g", "ml", "°C"} for measure in measures):
-        return None, None
-    for measure in measures:
-        if measure.unit == "°F" and (
-            not OVEN_SETTING.search(body[:measure.match.start()])
-            or not re.match(r"\s*(?:for\b|[.!?;]|$)", body[measure.match.end():], re.I)
-        ):
-            return _hold("Fahrenheit needs review outside an explicit oven or air-fryer setting")
-    step = Step.model_validate(
-        {"instruction": body, "timestamp_seconds": None, "image_timestamp_seconds": None}, by_name=True,
-    )
-    _, converted, warnings, _ = metric.normalize_measurements([], [step], [])
-    if warnings:
-        return _hold("ambiguous step measure")
-    if converted[0].instruction == body:
-        return None, None
-    return converted[0].instruction + text[len(body):], None
+        _require(replacement is None, "reviewed step contains unrecognized markup")
+        converted, holds = body, [{"reason": "step markup needs review"}]
+    else:
+        converted, warnings = metric._instruction(body, [], [], [], historical=True)
+        holds = [{"reason": warning, **({"diagnostic": "liquidVolume"} if warning.startswith("liquid volume:") else {})}
+                 for warning in warnings]
+    unresolved = [measure for measure in metric._measurements(converted) if measure.unit == "°F"]
+    if replacement is not None:
+        before, after = replacement["before"], replacement["after"]
+        matches = [measure for measure in unresolved if measure.text == before and measure.match["unit"] != "F"]
+        _require(len(matches) == 1 and body.count(before) == 1,
+                 "reviewed Fahrenheit text is missing, ambiguous or already converted")
+        match = matches[0].match
+        converted = converted[:match.start()] + after + converted[match.end():]
+        unresolved.remove(matches[0])
+    holds.extend({"reason": "explicit Fahrenheit temperature needs review", "diagnostic": "fahrenheit",
+                  "measurement": measure.text} for measure in unresolved)
+    return (converted + text[len(body):] if converted != body else None), holds
 
 
-def _changes(recipe, units):
+def _step_replacement(value):
+    _require(isinstance(value, dict) and set(value) == {"uuid", "step", "before", "after"}
+             and _uuid(value["uuid"]) and type(value["step"]) is int and value["step"] > 0
+             and isinstance(value["before"], str) and value["before"]
+             and isinstance(value["after"], str) and REVIEWED_CELSIUS.fullmatch(value["after"]),
+             "invalid reviewed step replacement")
+    return value
+
+
+def _changes(recipe, units, replacement=None):
+    if replacement is not None:
+        _step_replacement(replacement)
+        _require(replacement["uuid"] == recipe["id"] and replacement["step"] <= len(recipe["recipeInstructions"]),
+                 "reviewed step UUID or index does not match recipe")
     changes, held = [], []
     for key in LISTS:
         for index, row in enumerate(recipe[key]):
             if key == "recipeIngredient":
                 after, hold = _ingredient_change(row, units)
+                holds = [hold] if hold else []
                 before = {field: row[field] for field in MEASURE_FIELDS}
             else:
-                text, hold = _step_change(row["text"], recipe, recipe["assets"])
+                exception = replacement if replacement and replacement["step"] == index + 1 else None
+                text, holds = _step_change(row["text"], recipe, exception)
                 after = {"text": text} if text is not None else None
                 before = {"text": row["text"]}
             if after is not None:
                 changes.append({"field": key, "index": index, "before": before, "after": after})
-            if hold:
+            for hold in holds:
                 hold.update(field=key, index=index)
                 if key == "recipeIngredient":
                     reference = row["referenceId"]
-                    hold.update(referenceId=reference, relatedStepIndexes=[
+                    if row["quantity"] and row["food"] and metric._LIQUID.fullmatch(row["food"]["name"].strip()):
+                        hold["diagnostic"] = "liquidVolume"
+                    hold.update(referenceId=reference, quantity=row["quantity"], unit=row["unit"],
+                                food=row["food"], originalText=row["originalText"], note=row["note"],
+                                relatedStepIndexes=[
                         position for position, step in enumerate(recipe["recipeInstructions"])
                         if any(ref["referenceId"] == reference for ref in step["ingredientReferences"])
                     ])
                 else:
-                    hold["stepId"] = row["id"]
+                    hold.update(stepId=row["id"], text=row["text"])
                 held.append(hold)
     return changes, held
 
@@ -327,7 +379,7 @@ def _media(api, recipe):
     return found
 
 
-def preview(api):
+def preview(api, replacement=None):
     """Return a private inventory; every request, including media probes, is GET."""
     target = _target(api)
     units = _inventory(api, "units")
@@ -335,6 +387,9 @@ def preview(api):
     duplicates = Counter(item.get("orgURL") for item in items)
     rows = []
     counts = Counter(listed=len(items))
+    if replacement is not None:
+        _step_replacement(replacement)
+        items = [item for item in items if item["id"] == replacement["uuid"]]
     for item in items:
         # Completion is never inferred from the list view. It just selects canonical source URLs to inspect.
         if not re.fullmatch(r"https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}", item.get("orgURL") or ""):
@@ -349,8 +404,10 @@ def preview(api):
         try:
             _eligible(recipe, target)
             _require(duplicates[recipe["orgURL"]] == 1, "duplicate source URL")
-            changes, held = _changes(recipe, units)
+            changes, held = _changes(recipe, units, replacement)
         except BackfillError as exc:
+            if replacement is not None:
+                raise
             rows.append({"id": recipe["id"], "status": "held", "reason": str(exc)})
             continue
         except (KeyError, TypeError, ValueError, AttributeError):
@@ -364,7 +421,12 @@ def preview(api):
     holds = [hold for row in rows for hold in row.get("held", [])]
     target_holds = {name: dict(Counter(hold["targetProblem"] for hold in holds if hold.get("targetUnit") == name))
                     for name in TARGETS}
-    return {"format": FORMAT, "target": target, "counts": dict(counts) | {"targetUnitHolds": target_holds},
+    _require(replacement is None or len(rows) == 1 and rows[0]["status"] == "review",
+             "reviewed step UUID has no eligible proposal")
+    diagnostics = {name: sum(hold.get("diagnostic") == name for hold in holds)
+                   for name in ("fahrenheit", "liquidVolume")}
+    return {"format": FORMAT, "target": target, "stepReplacement": replacement,
+            "counts": dict(counts) | {"targetUnitHolds": target_holds, "unresolved": diagnostics},
             "recipes": rows}
 
 
@@ -467,7 +529,7 @@ def _write(path, data):
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _mutate(api, target, before, changes, media, archive, backup_sha, journal, *, undo=False):
+def _mutate(api, target, before, changes, media, archive, backup_sha, journal, *, replacement, undo=False):
     identifier = before["id"]
     _require(_backup_media(archive, backup_sha, identifier) == media,
              "backup media differs or contains unlisted assets; PATCH could delete them")
@@ -477,7 +539,8 @@ def _mutate(api, target, before, changes, media, archive, backup_sha, journal, *
     patch, expected = _planned(before, changes, undo=undo)
     journal.mkdir(mode=0o700)
     entry = {"format": FORMAT, "target": target, "before": before, "changes": changes, "media": media,
-             "expected": expected, "backupSha256": backup_sha, "operation": "rollback" if undo else "apply"}
+             "expected": expected, "backupSha256": backup_sha, "operation": "rollback" if undo else "apply",
+             "stepReplacement": replacement}
     _write(journal / "prepared.json", entry)
     # Mealie has no If-Match/compare-and-swap. Run only with other writers excluded by the operator.
     current = _read_recipe(api, identifier)
@@ -504,10 +567,12 @@ def apply(api, manifest, identifier, archive, backup_sha, journal):
     before = _read_recipe(api, identifier)
     _require(_encode(before) == _encode(row["before"]), "recipe drift; re-preview for review")
     _eligible(before, target)
-    changes, held = _changes(before, _inventory(api, "units"))
+    replacement = manifest["stepReplacement"]
+    _require(replacement is None or len(manifest["recipes"]) == 1, "reviewed replacement must target one UUID")
+    changes, held = _changes(before, _inventory(api, "units"), replacement)
     _require(changes and _encode(changes) == _encode(row["changes"]) and held == row["held"],
              "proposal drift or modified manifest; re-preview for review")
-    return _mutate(api, target, before, changes, row["media"], archive, backup_sha, journal)
+    return _mutate(api, target, before, changes, row["media"], archive, backup_sha, journal, replacement=replacement)
 
 
 def rollback(api, receipt, identifier, archive, backup_sha, journal):
@@ -519,11 +584,13 @@ def rollback(api, receipt, identifier, archive, backup_sha, journal):
     current = _read_recipe(api, identifier)
     _require(_encode(current) == _encode(after), "recipe drift since apply; rollback refused")
     _eligible(before, target)
-    changes, _ = _changes(before, _inventory(api, "units"))
+    replacement = receipt["stepReplacement"]
+    changes, _ = _changes(before, _inventory(api, "units"), replacement)
     _require(changes and _encode(changes) == _encode(receipt["changes"]), "receipt conversion no longer matches")
     _, expected = _planned(before, changes)
     _verify(before, expected, after, changes, target)
-    return _mutate(api, target, current, changes, receipt["media"], archive, backup_sha, journal, undo=True)
+    return _mutate(api, target, current, changes, receipt["media"], archive, backup_sha, journal,
+                   replacement=replacement, undo=True)
 
 
 def _private(path, *, input_file=False):
@@ -552,7 +619,9 @@ def _unique_json(pairs):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("preview").add_argument("--output", type=Path, required=True)
+    reader = commands.add_parser("preview")
+    reader.add_argument("--output", type=Path, required=True)
+    reader.add_argument("--step-replacement", type=Path, help="private reviewed Fahrenheit replacement for one UUID")
     for command in ("apply", "rollback"):
         writer = commands.add_parser(command)
         writer.add_argument("--manifest" if command == "apply" else "--receipt", dest="reviewed",
@@ -568,6 +637,10 @@ def main(argv=None):
     try:
         if args.command == "preview":
             output = _private(args.output)
+            replacement = None
+            if args.step_replacement is not None:
+                details = _private(args.step_replacement, input_file=True).read_bytes()
+                replacement = _step_replacement(json.loads(details, object_pairs_hook=_unique_json))
         else:
             reviewed = _private(args.reviewed, input_file=True).read_bytes()
             _require(hashlib.sha256(reviewed).hexdigest() == args.sha256 and _uuid(args.uuid),
@@ -582,7 +655,7 @@ def main(argv=None):
         with httpx.Client(base_url=url, headers={"Authorization": f"Bearer {config.mealie_token}"},
                           trust_env=False, timeout=30) as api:
             if args.command == "preview":
-                manifest = preview(api)
+                manifest = preview(api, replacement)
                 digest = _write(output, manifest)
                 print(json.dumps(manifest["counts"], sort_keys=True))
             else:

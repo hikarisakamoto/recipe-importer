@@ -210,6 +210,54 @@ def metric_draft(rows, instructions):
     }
 
 
+def test_liquid_measurements_use_explicit_capacities_before_named_conventions():
+    rows = [
+        ("oil", 2, "tbsp", "2 Australian tablespoons oil", None),
+        ("water", 1, "cup", "1 metric cup water (235 mL)", None),
+        ("broth", 1, "pint", "1 pint broth", None),
+        ("vinegar", 100, "g", "100 g vinegar", None),
+        ("milk", 1, "imperial pint", "1 imperial pint milk", None),
+        ("flour", 2, "tbsp", "2 Australian tablespoons flour", None),
+        ("juice", 1, "tbsp", "1 heaped Australian tablespoon juice", None),
+    ]
+    steps = [
+        "Mix 2 Australian tablespoons oil with 2 Australian tablespoons flour. Add 1 imperial pint milk.",
+        "Add 1 metric cup water (235 mL) and 1 pint broth. Add a splash of juice.",
+        "Stir in 100 g vinegar and 1 heaped Australian tablespoon juice.",
+        "Pour 1 US customary cup milk, then add 2 metric cups (200 mL) broth.",
+    ]
+    data = metric_draft(rows, steps)
+    evidence = (*(row[3] for row in rows), steps[3])
+    result = validate(data, sent_evidence=evidence)
+    assert [(row.quantity, row.unit) for row in result.ingredients] == [
+        (40, "mL"), (235, "mL"), (1, "pint"), (100, "g"), (568.26125, "mL"), (2, "tbsp"), (1, "tbsp"),
+    ]
+    assert result.ingredients[0].notes == "2 Australian tablespoons; about 40 mL"
+    assert result.ingredients[1].notes == "1 metric cup"
+    assert [step.instruction for step in result.steps] == [
+        "Mix about 40 mL (2 Australian tablespoons) oil with 2 Australian tablespoons flour. Add 568.26125 mL milk.",
+        "Add 235 mL (1 metric cup) water and 1 pint broth. Add a splash of juice.",
+        steps[2],
+        "Pour about 237 mL (1 US customary cup) milk, then add 2 metric cups (200 mL) broth.",
+    ]
+    assert any("no evidenced mL for 100 g" in warning for warning in result.warnings)
+    repeated = validate({key: value for key, value in result.model_dump().items() if key in data}, sent_evidence=evidence)
+    assert repeated.steps == result.steps
+    assert repeated.ingredients == result.ingredients
+
+
+def test_liquid_conventions_cannot_resolve_disagreement_in_recipe_capacities():
+    rows = [("water", 1, "cup", "1 metric cup water", None)]
+    data = metric_draft(rows, ["Add 1 metric cup water."])
+    result = validate(data, sent_evidence=("Cup: 200 mL\nCup: 240 mL", rows[0][3]))
+    assert result.ingredients[0].unit == "cup"
+    assert result.steps[0].instruction == data["steps"][0]["instruction"]
+    assert len(result.warnings) == 2
+    unsupported = validate(data, sent_evidence=("1 cup water",))
+    assert unsupported.ingredients[0].unit == "cup"
+    assert unsupported.steps[0].instruction == data["steps"][0]["instruction"]
+
+
 def test_metric_measurements_prefer_creator_evidence_and_round_trip():
     rows = [
         ("oil", 1, "cup", "1 xícara de óleo", "divided"),
@@ -835,6 +883,7 @@ def test_section_qualified_quantity_warnings_are_reconciled_with_the_matching_ro
     assert validate(data).warnings == [
         "Check the quantity of lemon juice (Filling): the model reported it as not stated.",
         "Quantity not stated for sugar",
+        "Check liquid volume for lemon juice: no evidenced mL for 2.",
     ]
 
 
