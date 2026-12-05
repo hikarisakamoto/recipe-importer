@@ -118,7 +118,7 @@ _PREPARATION = re.compile(
 _PROTECTED = re.compile(r"`[^`]*`|\[[^\]\n]*\]\([^)\n]*\)|https?://[^\s<>]+", re.I)
 _OVEN_SETTING = re.compile(
     r"\b(?:(?:bake|roast|broil|air[- ]fry)\s+at|(?:preheat|heat|set)\s+(?:(?:the|your|an?)\s+)?"
-    r"(?:oven|air[- ]fryer)\s+(?:to|at))\s*$", re.I,
+    r"(?:oven|air[- ]fryer)\s+(?:to|at)|in\s+(?:the|your|an?)\s+(?:oven|air[- ]fryer)\s+at)\s*$", re.I,
 )
 
 
@@ -508,6 +508,10 @@ def _instruction(
                     or not (_LIQUID.fullmatch(pair["name"].strip()) or
                             not pair["name"].strip() and _liquid_mention(text[end:]))):
                 conflicts.append((start, end))
+                # A held pair is skipped below; report a liquid that still has no mL.
+                named = _liquid_mention(pair["name"]) or not pair["name"].strip() and _liquid_mention(text[end:])
+                if named and first.unit not in _TEMPERATURE and "ml" not in {first.unit, second.unit}:
+                    warnings.append(f'liquid volume: no evidenced mL for "{text[start:end]}".')
                 continue
             rest = text[end:]
             if not pair["name"].strip() and (mention := _liquid_mention(rest)):
@@ -525,8 +529,9 @@ def _instruction(
             metric_text = f"{pair['approx'] or ''}{right.text()}"
             paired[start] = (end, f"{metric_text} ({first.text}){pair['name']}")
         elif left and first.unit in _PRIMARY and second.unit not in _PRIMARY and same_dimension:
-            # Also recognizes the metric-first format emitted above.
-            metric_text = first.text if left.unit == first.match["unit"] else left.text()
+            # Also recognizes the metric-first format emitted above. A historical
+            # edit never rewrites an amount that is already metric.
+            metric_text = first.text if historical or left.unit == first.match["unit"] else left.text()
             paired[start] = (end, metric_text + text[first.match.end():end])
 
     chunks = []

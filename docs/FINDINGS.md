@@ -3577,3 +3577,13 @@ timestamp and frame suffix, mixed-oven and liquid updates, fresh archive checks 
 orphan asset), and CLI apply and rollback. Full content and associated links matched the expected
 snapshots; both saves regenerated child IDs and retained ingredient and note references. Re-evaluating
 the resulting content returned no new proposals. No production service or private recipe was used.
+
+**Follow-up.** A sanitized step of the form `… by either baking them in the oven at 375°F for 45-60 minutes
+or microwaving them … for 10-15 minutes` was held: the oven-setting matcher accepted `bake at` and
+`preheat/heat/set the oven to/at`, but not `in the oven at`. That wording now counts as an explicit setting,
+so the step proposes `191 °C` and keeps the rest of the text and its timestamp and image suffix. A second
+temperature in the same alternative, and a temperature that is not directly attached to the setting, are
+still held. Two historical liquid cases changed as well: an attached pair without any mL, such as
+`1 cup (8 fl oz) water`, was skipped without a diagnostic and is now reported as an unresolved liquid volume;
+a metric-first pair such as `240 ml (1 cup) milk` is no longer proposed as a spelling-only change. Stored
+ingredient-row equivalents are still not applied to a step that repeats the bare cup or spoon amount.
