@@ -171,6 +171,10 @@ def test_recipe_requires_importer_owned_fields():
 
 # draft.json: step times 45, 188, 412 and null; step images 50 and 415; cover 610; salt has a null quantity.
 CONTEXT = {"duration_seconds": 700, "marker_seconds": (0, 45, 188, 412), "frame_seconds": (50, 415, 610)}
+SPOON_WARNINGS = [
+    "Check metric measurement for soy sauce (Braising liquid): no reliable conversion for 3 tbsp.",
+    "Check metric measurement for mirin (Braising liquid): no reliable conversion for 2.5 tbsp.",
+]
 
 
 def validate(data, **context):
@@ -183,10 +187,135 @@ def validate(data, **context):
     )
 
 
-def test_valid_draft_becomes_the_recipe_unchanged():
+def test_valid_draft_keeps_fields_and_adds_metric_review_warnings():
     recipe = validate(load("draft.json"))
-    assert json.loads(recipe.model_dump_json()) == load("recipe.json")
+    expected = load("recipe.json")
+    expected["warnings"] += SPOON_WARNINGS
+    assert json.loads(recipe.model_dump_json()) == expected
     assert Recipe.model_validate_json(recipe.model_dump_json()) == recipe
+
+
+def metric_draft(rows, instructions):
+    return load("draft.json") | {
+        "ingredients": [
+            {"name": name, "quantity": quantity, "unit": unit, "originalText": quote,
+             "section": "Batter", "optional": True, "notes": notes}
+            for name, quantity, unit, quote, notes in rows
+        ],
+        "steps": [
+            {"instruction": instruction, "timestampSeconds": 45, "imageTimestampSeconds": 50}
+            for instruction in instructions
+        ],
+        "warnings": [],
+    }
+
+
+def test_metric_measurements_prefer_creator_evidence_and_round_trip():
+    rows = [
+        ("oil", 1, "cup", "1 xícara de óleo", "divided"),
+        ("sugar", 2, "cups", "2xícaras(220ml)ou 320g", None),
+        ("butter", 2, "tbsp", "2 well-filled tablespoons butter (about 90 g)", "unsalted"),
+        ("flour", 2.5, "cups", "2 1/2 xícaras de farinha de trigo | 300 g", None),
+        ("whole milk", 880, "ml", "880 mL | 4 cups whole milk", "room temperature"),
+        ("broth", 0.5, "L", "0.5–1 L broth", None),
+        ("chicken", 1, "lb", "1 lb chicken (450 g)", None),
+        ("vinegar", 2, "US fl oz", "2 US fl oz vinegar", None),
+        ("soy sauce", 1, "tsp", "1 tsp soy sauce", None),
+    ]
+    data = metric_draft(rows, [
+        "Add 1 cup oil and 2 cups sugar; stir in 2 well-filled tablespoons butter.",
+        "Add 0.5–1 L broth and roughly 2 US fl oz vinegar.",
+        "Add 1–2 tbsp soy sauce. Bake at 350–365 °F for about 35 minutes. Rotate the pan 180 degrees.",
+        "Chill at -4°F. Add 4 cups whole milk and 2 1/2 cups flour.",
+        "For [reference](https://example.test/1lb), see `2 kg` and https://example.test/2kg.",
+    ])
+    evidence = ("A medida da xícara é de 240 mL\n1 tsp = 5 mL", *(row[3] for row in rows))
+    result = validate(data, sent_evidence=evidence)
+    assert [(row.quantity, row.unit) for row in result.ingredients] == [
+        (240, "mL"), (320, "g"), (90, "g"), (300, "g"), (880, "mL"), (500, "mL"),
+        (450, "g"), (59.147059125, "mL"), (5, "mL"),
+    ]
+    assert [row.notes for row in result.ingredients[:6]] == [
+        "divided; 1 xícara", "2xícaras", "unsalted; 2 well-filled tablespoons; about 90 g",
+        "2 1/2 xícaras", "room temperature; 4 cups", "500–1000 mL",
+    ]
+    assert [(row.name, row.original_text, row.section, row.optional) for row in result.ingredients] == [
+        (name, quote, "Batter", True) for name, _, _, quote, _ in rows
+    ]
+    assert [step.instruction for step in result.steps] == [
+        "Add 240 mL (1 cup) oil and 320 g (2 cups) sugar; stir in about 90 g (2 well-filled tablespoons) butter.",
+        "Add 500–1000 mL broth and roughly 59.147059125 mL vinegar.",
+        "Add 1–2 tbsp soy sauce. Bake at 176.666666667–185 °C for about 35 minutes. Rotate the pan 180 degrees.",
+        "Chill at -20 °C. Add 880 mL (4 cups) whole milk and 300 g (2 1/2 cups) flour.",
+        data["steps"][4]["instruction"],
+    ]
+    assert [(s.timestamp_seconds, s.image_timestamp_seconds) for s in result.steps] == [(45, 50)] * 5
+    assert result.warnings == ['Check metric measurement in step 3: no reliable conversion for "1–2 tbsp".']
+    assert validate(result.model_dump(exclude={"source", "provenance", "schema_version"}), sent_evidence=evidence) == result
+
+
+def test_metric_ambiguity_is_reviewable_without_guessing():
+    rows = [
+        ("milk", 1, "cup", "1 cup milk", None),
+        ("sugar", 1, "cup", "1 cup sugar (190 g)", None),
+        ("water", 2, "cups", "2 cups water (240 mL)", None),
+        ("chocolate", 4, "oz", "4 oz chocolate", None),
+        ("juice", 3, "fl oz", "3 fl oz juice", None),
+        ("oil", 1, "tbsp", "1 heaped tablespoon oil", "heaped"),
+        ("flour", 1, "cup", "1 cup flour (120 g)", None),
+    ]
+    data = metric_draft(rows, [
+        "Preheat to 180 degrees and bake for 35 minutes.",
+        "Stir 1 cup flour and 1 cup milk into the chocolate, then add 3 fl oz juice.",
+        "Pour 1 cup milk or 200 g cream into the pan. Let it cool for 15 minutes.",
+    ])
+    evidence = ("Cup: 200 mL\nCup: 240 mL\n1 tbsp = 15 mL",
+                "t=45s | on-screen text: forno preaquecido a 180 graus | quantities shown: 35 min",
+                *(row[3] for row in rows[:-1]))
+    result = validate(data, sent_evidence=evidence)
+    assert [(row.quantity, row.unit) for row in result.ingredients] == [
+        (1, "cup"), (190, "g"), (2, "cups"), (4, "oz"), (3, "fl oz"), (1, "tbsp"), (1, "cup"),
+    ]
+    assert result.steps == RecipeDraft.model_validate(data).steps
+    assert len([warning for warning in result.warnings if warning.startswith("Check metric measurement")]) == 10
+    assert any("not in the video evidence" in warning for warning in result.warnings)
+
+
+def test_linked_recipe_frame_can_supply_an_explicit_temperature_scale():
+    data = metric_draft([("salt", 1, "pinch", "1 pinch salt", None)], ["Preheat to 356 degrees for 35 minutes."])
+    frame = "t={}s | on-screen text: Preheat the oven to 356 °F"
+    result = validate(data, sent_evidence=(frame.format(45), "1 pinch salt"))
+    assert result.steps[0].instruction == "Preheat to 180 °C for 35 minutes."
+    assert not result.warnings
+    assert validate(data, sent_evidence=(frame.format(50),)).steps[0] == result.steps[0]
+    assert validate(data, sent_evidence=(frame.format(46),)).steps[0].instruction == data["steps"][0]["instruction"]
+    inferred = "t=45s | Oven set to 356 °F | on-screen text: Preheat the oven to 356 degrees"
+    assert validate(data, sent_evidence=(inferred,)).steps[0].instruction == data["steps"][0]["instruction"]
+
+
+def test_metric_measurements_use_the_recipe_capacity_and_keep_preparation_specific_weights():
+    rows = [
+        ("oil", 0.33, "cup", "about 1/3 cup oil", None),
+        ("flour", 1, "cup", "1 cup flour (125 g)", None),
+        ("butter", 1, "tbsp", "1 tbsp butter (14 g)", "melted"),
+        ("sugar", 1, "cup", "1 cup sugar", None),
+        ("chicken", 0.5, "kg", "up to 0.5 kg chicken", None),
+    ]
+    data = metric_draft(rows, [
+        "Add about 1/3 cup oil, 1 cup flour, sifted, and 1 tbsp butter.",
+        "Bake at 325 F–365 F for 30 minutes. Stir in 1.500 lb more flour.",
+    ])
+    evidence = ("I use a 200 mL cup", *(row[3] for row in rows))
+    result = validate(data, sent_evidence=evidence)
+    oil, flour, butter, sugar, chicken = result.ingredients
+    assert (oil.quantity, oil.unit, oil.notes) == (pytest.approx(200 / 3), "mL", "1/3 cup; about 66.6666666667 mL")
+    assert (flour.quantity, flour.unit) == (125, "g")
+    assert (butter.quantity, butter.unit) == (14, "g")
+    assert (sugar.quantity, sugar.unit) == (1, "cup")
+    assert (chicken.quantity, chicken.unit, chicken.notes) == (500, "g", "up to 500 g")
+    assert result.steps[0].instruction == "Add about 66.6666666667 mL (1/3 cup) oil, 1 cup flour, sifted, and 1 tbsp butter."
+    assert result.steps[1].instruction == "Bake at 162.777777778–185 °C for 30 minutes. Stir in 1.500 lb more flour."
+    assert 'Check metric measurement in step 2: no reliable conversion for "1.500 lb".' in result.warnings
 
 
 def test_step_time_is_not_snapped_to_a_nearby_transcript_marker():
@@ -226,7 +355,9 @@ def test_cover_must_be_a_sent_recipe_frame(context):
 def test_non_recipe_frames_are_reported():
     recipe = validate(load("draft.json"), frame_seconds=(50, 150, 415, 610, 3725), non_recipe_frame_seconds=(3725, 150),
                       duration_seconds=4000)
-    assert recipe.warnings[-1] == "Frames at 02:30, 1:02:05 were ignored because they do not show this recipe."
+    assert recipe.warnings[-3:] == [
+        "Frames at 02:30, 1:02:05 were ignored because they do not show this recipe.", *SPOON_WARNINGS,
+    ]
 
 
 def test_ignored_black_opening_frame_gets_a_neutral_warning():
@@ -235,6 +366,7 @@ def test_ignored_black_opening_frame_gets_a_neutral_warning():
     assert recipe.warnings == [
         "Quantity not stated for salt",
         "Frames at 00:00 were ignored because they do not show this recipe.",
+        *SPOON_WARNINGS,
     ]
 
 
@@ -256,7 +388,7 @@ def test_blank_ingredients_and_steps_are_dropped():
     data["steps"].insert(1, {"instruction": "", "timestampSeconds": 45, "imageTimestampSeconds": None})
     recipe = validate(data)
     assert len(recipe.ingredients) == 6 and len(recipe.steps) == 4
-    assert recipe.warnings[-2:] == ["Dropped 2 ingredients without a name.", "Dropped 1 empty step."]
+    assert recipe.warnings[-4:] == ["Dropped 2 ingredients without a name.", "Dropped 1 empty step.", *SPOON_WARNINGS]
     with pytest.raises(RecipeValidationError, match="no ingredients"):
         validate(data | {"ingredients": [blank_ingredient]})
 
@@ -274,8 +406,8 @@ def test_blank_ingredients_and_steps_are_dropped():
     (3, "大さじ", None, (3, "tbsp", None)),
     (2, "15cm", "kombu pieces", (2, None, "15cm, kombu pieces")),  # contradicts the quantity: kept in notes
     (2, "g", None, (2, "g", None)),
-    (None, "1.5 kg", None, (1.5, "kg", None)),
-    (None, "0.500 kg", None, (0.5, "kg", None)),
+    (None, "1.5 kg", None, (1500, "g", None)),
+    (None, "0.500 kg", None, (500, "g", None)),
     (None, "1.500 g", None, (None, "1.500 g", None)),
     (None, "1,500 g", None, (None, "1,500 g", None)),
     (None, "1,5 kg", None, (None, "1,5 kg", None)),
@@ -568,7 +700,7 @@ def test_missing_quantity_warning_distinguishes_stated_amount_notes(original_tex
     data["ingredients"][4] |= {"originalText": original_text, "notes": notes}
     recipe = validate(data)
     assert recipe.ingredients[4].model_dump() == data["ingredients"][4]
-    assert recipe.warnings == (["Quantity not stated for salt"] if missing else [])
+    assert recipe.warnings == (["Quantity not stated for salt"] if missing else []) + SPOON_WARNINGS
 
 
 def test_pinch_can_be_a_structured_measure():
@@ -576,7 +708,7 @@ def test_pinch_can_be_a_structured_measure():
     data["ingredients"][4] |= {"quantity": 1, "unit": "pinch", "notes": None, "originalText": "1 pitada de sal"}
     recipe = validate(data | {"warnings": []})
     assert recipe.ingredients[4].model_dump() == data["ingredients"][4]
-    assert recipe.warnings == []
+    assert recipe.warnings == SPOON_WARNINGS
 
 
 def test_quantity_not_stated_warnings_come_from_code():
@@ -598,6 +730,7 @@ def test_quantity_not_stated_warnings_come_from_code():
         "Quantity not stated for kombu",
         "Sponsor segment ignored.",
         "Quantity not stated for pork belly",
+        *SPOON_WARNINGS,
     ]
 
 
@@ -646,7 +779,9 @@ def test_model_warnings_about_non_recipe_frames_are_left_to_the_code_warning(war
     data["warnings"] = [warning]
     recipe = validate(data, frame_seconds=(50, 150, 415, 610, 3725), non_recipe_frame_seconds=(150, 3725),
                       duration_seconds=4000)
-    assert recipe.warnings == ([warning] if kept else []) + ["Quantity not stated for salt", NON_RECIPE_NOTICE]
+    assert recipe.warnings == ([warning] if kept else []) + [
+        "Quantity not stated for salt", NON_RECIPE_NOTICE, *SPOON_WARNINGS,
+    ]
 
 
 def test_repairs_are_revalidated():
@@ -673,6 +808,7 @@ def test_synthetic_draft_keeps_valid_fields_and_adds_missing_warnings():
         non_recipe_frame_seconds=(140, 240),
     )
     draft = RecipeDraft.model_validate(load("v1-draft.json"))
+    draft.ingredients[4] = draft.ingredients[4].model_copy(update={"quantity": 226.796185, "unit": "g"})
     assert recipe.ingredients == draft.ingredients
     assert recipe.steps == draft.steps
     assert recipe.cover_image_timestamp_seconds == 300
@@ -680,6 +816,17 @@ def test_synthetic_draft_keeps_valid_fields_and_adds_missing_warnings():
         "Quantity not stated for chili flakes",
         "Quantity not stated for flaky salt",
         "Frames at 02:20, 04:00 were ignored because they do not show this recipe.",
+        "Check metric measurement for cannellini beans (Bean spread): no reliable conversion for 1 cups.",
+        "Check metric measurement for lemon juice (Bean spread): no reliable conversion for 1 tbsp.",
+        "Check metric measurement for plain yogurt (Bean spread): no reliable conversion for 2 tbsp.",
+        "Check metric measurement for dijon mustard (Pear topping): no reliable conversion for 0.5 tsp.",
+        "Check metric measurement for cheddar (Pear topping): no reliable conversion for 1 cups.",
+        "Check metric measurement for maple syrup (Pear topping): no reliable conversion for 1 tsp.",
+        "Check metric measurement for walnuts (Pear topping): no reliable conversion for 2 tbsp.",
+        "Check metric measurement for dried thyme (Pear topping): no reliable conversion for 0.25 tsp.",
+        "Check metric measurement for dill (Salad): no reliable conversion for 2 tbsp.",
+        "Check metric measurement for sunflower oil (Cooking): no reliable conversion for 1 tbsp.",
+        "Check metric measurement for lemon juice (Dressing): no reliable conversion for 2 tbsp.",
     ]
     assert section_titles(recipe.ingredients) == [
         "Toast", "Bean spread", None, None, "Pear topping", None, None, None, None, None, None, None,
@@ -714,7 +861,10 @@ def test_per_use_amounts_stay_separate_rows():
     ]}
     recipe = validate(data)
     assert [(i.name, i.quantity, i.unit, i.section, i.original_text) for i in recipe.ingredients] == rows
-    assert recipe.warnings == []
+    assert recipe.warnings == [
+        f"Check metric measurement for {name} ({section}): no reliable conversion for {quantity:g} {unit}."
+        for name, quantity, unit, section, _ in rows
+    ]
     assert section_titles(recipe.ingredients) == ["Filling", None, None, "Glaze", None, None, None]
 
 

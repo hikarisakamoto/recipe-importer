@@ -22,6 +22,8 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 
+from importer.metric import normalize_measurements
+
 SCHEMA_VERSION = 1
 OTHER_SECTION = "Other"  # Mealie title for ungrouped ingredients after a named section
 
@@ -274,8 +276,11 @@ def validate_draft(
                     continue  # the row check already covers unquantified rows; absent rows have no quantity to check
         model_warnings.append(f"Check the quantity of {name}: the model reported it as not stated." if name
                               else warning)
-    unsupported = _evidence_warnings(ingredients, sent_evidence) if sent_evidence is not None else []
-    warnings = _unique(model_warnings + not_stated + unsupported + repairs)
+    ingredients, steps, metric_warnings, supported_metric = normalize_measurements(
+        ingredients, steps, sent_evidence,
+    )
+    unsupported = _evidence_warnings(ingredients, sent_evidence, supported_metric) if sent_evidence is not None else []
+    warnings = _unique(model_warnings + not_stated + unsupported + repairs + metric_warnings)
 
     repaired = draft.model_copy(update={
         "ingredients": ingredients,
@@ -569,7 +574,9 @@ def _quantity_evidence(text: str, ingredient_starts: set[str]) -> str:
     return comparable(" ".join(map(without_list_dash, _INGREDIENT_BOUNDARY.split(text))))
 
 
-def _evidence_warnings(ingredients: Sequence[Ingredient], sent_evidence: Sequence[str]) -> list[str]:
+def _evidence_warnings(
+    ingredients: Sequence[Ingredient], sent_evidence: Sequence[str], supported_metric: set[int],
+) -> list[str]:
     """Warnings for quantities that their source wording does not support (docs/ARCHITECTURE.md §4).
 
     An ingredient with a quantity needs an originalText that is found, as whole words and numbers (``comparable``), in
@@ -581,7 +588,7 @@ def _evidence_warnings(ingredients: Sequence[Ingredient], sent_evidence: Sequenc
     }
     sent = [f" {_quantity_evidence(text, ingredient_starts)} " for text in sent_evidence]
     warnings = []
-    for ingredient in ingredients:
+    for index, ingredient in enumerate(ingredients):
         if ingredient.quantity is None:
             continue
         name, original = ingredient.name.strip(), ingredient.original_text or ""
@@ -597,6 +604,8 @@ def _evidence_warnings(ingredients: Sequence[Ingredient], sent_evidence: Sequenc
         if not in_evidence:
             warnings.append(f'Check the quantity of {name}: its source wording "{original}" is not in the video '
                             "evidence.")
+            continue
+        if index in supported_metric:
             continue
         tokens = quoted.split()
         missing = []

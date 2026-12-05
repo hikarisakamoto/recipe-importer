@@ -18,7 +18,7 @@ from unittest.mock import ANY, Mock, call
 import httpx
 import pytest
 
-from importer import cli, mealie, media, recipe, sources, synthesis, transcript, workdir
+from importer import cli, inbox, mealie, media, recipe, sources, synthesis, transcript, workdir
 from importer.config import ConfigError, load_config
 from importer.synthesis import synthesize
 
@@ -249,6 +249,44 @@ def test_import_runs_in_order_and_cleans_up(pipeline, config, capsys, caption_so
     )
     assert list(config.work_root.iterdir()) == []
     assert capsys.readouterr() == (f"{RECIPE_URL}\n", f"{REPORT}\n")
+
+
+@pytest.mark.parametrize("entry", ["import", "inbox"])
+def test_normal_import_saves_and_publishes_metric_measurements(entry, pipeline, config, monkeypatch, tmp_path):
+    baseline = pipeline.synthesize.return_value
+    oil = baseline.draft.ingredients[0].model_copy(update={
+        "name": "oil", "quantity": 1, "unit": "cup", "original_text": "1 cup oil", "notes": "divided",
+    })
+    step = baseline.draft.steps[0].model_copy(update={
+        "instruction": "Add 1 cup oil. Bake at 356 °F for 35 minutes. Preheat the grill to 180 degrees.",
+        "timestamp_seconds": 152,
+        "image_timestamp_seconds": 152,
+    })
+    draft = baseline.draft.model_copy(update={"ingredients": [oil], "steps": [step]})
+    pipeline.synthesize.return_value = replace(baseline, draft=draft, sent_evidence=("Cup: 240 mL\n1 cup oil",))
+
+    if entry == "import":
+        assert cli.main(["import", INPUT_URL]) == 0
+    else:
+        # Exercise the actual inbox job entry and shared import with a local fake queue.
+        config = replace(config, inbox_url="http://inbox.test", inbox_token="fixture-token")
+        pipeline.load_config.return_value = config
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+        queue = Mock()
+        job = inbox._Job(id=1, url=CANONICAL_URL, claim_id="a" * 32)
+        monkeypatch.setattr(inbox, "_poll", lambda _api, _ollama, cfg: inbox._process_job(queue, job, cfg))
+        assert cli.main(["inbox"]) == 0
+        queue.result.assert_called_once_with(job, "imported", RECIPE_URL)
+
+    (published,) = pipeline.publish.call_args.args
+    (row,) = published.ingredients
+    assert (row.quantity, row.unit, row.notes, row.original_text) == (240, "mL", "divided; 1 cup", "1 cup oil")
+    (instruction,) = published.steps
+    assert instruction.instruction == (
+        "Add 240 mL (1 cup) oil. Bake at 180 °C for 35 minutes. Preheat the grill to 180 degrees."
+    )
+    assert instruction.timestamp_seconds == instruction.image_timestamp_seconds == 152
+    assert 'Check metric measurement in step 1: no reliable conversion for "180 degrees".' in published.warnings
 
 
 def test_step_pictures_are_chosen_written_and_published(pipeline, config, capsys):

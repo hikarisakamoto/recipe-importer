@@ -702,9 +702,11 @@ Allow unknown values to remain null or explicitly unknown.
 
 Preserve source attribution.
 
-Source videos may be in Japanese, English or Portuguese. Recipe output is always English, with metric measurements
-preferred. (Clarified by the project owner on 2026-11-28; the original text read "Support English and Portuguese
-output".)
+Source videos may be in Japanese, English or Portuguese. Recipe output is always English. For new imports,
+ingredients and cooking instructions use °C for temperatures, mL for liquid volumes, and g for weights when the
+conversion is supported. Preserve cups and spoons as secondary context, with grams when the recipe gives a reliable
+equivalent for that ingredient and preparation. Keep the stated amount and flag material ambiguity in the import
+warnings when conversion would require guessing the scale, measure standard, or density.
 
 Preserve original ingredient names where translation would introduce ambiguity.
 

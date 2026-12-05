@@ -402,7 +402,8 @@ def test_publishes_the_validated_draft_and_verifies_it(cover):
     (stored,) = fake.recipes.values()
     assert stored["settings"] == SETTINGS and stored["settings"]["public"] is False
     assert stored["image"] == "k3y"
-    assert [u["name"] for u in fake.records["units"]] == ["cups", "tbsp", "lb", "tsp", "clove"]
+    assert [u["name"] for u in fake.records["units"]] == ["cups", "tbsp", "g", "tsp", "clove"]
+    assert stored["recipeIngredient"][4]["quantity"] == pytest.approx(226.796185)
     assert len(fake.records["foods"]) == 18  # "lemon juice" appears twice but is created once
     lemon = [i["food"]["id"] for i in stored["recipeIngredient"] if i["food"]["name"] == "lemon juice"]
     assert len(lemon) == 2 and lemon[0] == lemon[1]
