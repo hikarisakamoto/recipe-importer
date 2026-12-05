@@ -2,6 +2,14 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.2] - 2026-12-05
+
+### Fixed
+
+- Normalize supported temperatures to °C, liquid volumes to mL, and weights to g in new CLI and Inbox imports.
+  Keep cup and spoon equivalents when useful and include grams when the recipe evidence supports them. Flag
+  ambiguous or conflicting measures for review rather than guessing.
+
 ## [0.2.1] - 2026-12-05
 
 ### Added
@@ -64,6 +72,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Extraction can miss or misread ingredient amounts, omit details, or choose inaccurate timestamps. See the
 [end-to-end accuracy findings](docs/FINDINGS.md#accuracy-of-the-published-recipe-data) for known limitations.
 
+[0.2.2]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.2.2
 [0.2.1]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.2.1
 [0.2.0]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.2.0
 [0.1.0]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.1.0
