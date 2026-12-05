@@ -2,13 +2,23 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.2.1] - 2026-12-05
 
 ### Added
 
-- Add a separate script that copies the HomeLab's nightly backups to a private directory on an external disk.
-  It verifies each new copy before publishing it, rechecks every kept copy on each run before pruning, and keeps
-  the newest 14.
+- Add `deployment/backup-copy.sh` to copy completed nightly Mealie backups to a private directory on an external
+  disk. It verifies new copies before making them available, rechecks retained copies before pruning, and keeps
+  the newest 14 by default. Get the helper from a checkout of the release tag or GitHub's generated source archive.
+
+### Fixed
+
+- Retry a recipe reply that hits Ollama's 4,096-token output cap once with an 8,192-token limit and the same prompt,
+  if Ollama's exact prompt count leaves enough context. If the retry cannot fit or also hits the cap, flag the
+  import for manual review.
+- Recover narration with one full Whisper decode in the supported metadata language when voice activity detection
+  finds speech in a probe, neither language probe is confident, and matching original automatic captions contain
+  text. The captions remain separate evidence. This recovered Marathi narration in the Kingfish Short, but also
+  produced false transcript text on two music clips: a konnakol duet and *111 instruments... 111 seconds*.
 
 ## [0.2.0] - 2026-12-03
 
@@ -54,5 +64,6 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Extraction can miss or misread ingredient amounts, omit details, or choose inaccurate timestamps. See the
 [end-to-end accuracy findings](docs/FINDINGS.md#accuracy-of-the-published-recipe-data) for known limitations.
 
+[0.2.1]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.2.1
 [0.2.0]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.2.0
 [0.1.0]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.1.0
