@@ -257,13 +257,19 @@ def test_normal_import_saves_and_publishes_metric_measurements(entry, pipeline, 
     oil = baseline.draft.ingredients[0].model_copy(update={
         "name": "oil", "quantity": 1, "unit": "cup", "original_text": "1 cup oil", "notes": "divided",
     })
+    vinegar = oil.model_copy(update={
+        "name": "vinegar", "quantity": 2, "unit": "tbsp", "original_text": "2 tablespoons (30 mL) vinegar", "notes": None,
+    })
     step = baseline.draft.steps[0].model_copy(update={
-        "instruction": "Add 1 cup oil. Bake at 356 °F for 35 minutes. Preheat the grill to 180 degrees.",
+        "instruction": "Add 1 cup oil and 2 tablespoons (30 mL) vinegar. Bake at 350 °F for 35 minutes. "
+                       "Preheat the grill to 180 degrees. Add 1 lb of butter (250 g).",
         "timestamp_seconds": 152,
         "image_timestamp_seconds": 152,
     })
-    draft = baseline.draft.model_copy(update={"ingredients": [oil], "steps": [step]})
-    pipeline.synthesize.return_value = replace(baseline, draft=draft, sent_evidence=("Cup: 240 mL\n1 cup oil",))
+    draft = baseline.draft.model_copy(update={"ingredients": [oil, vinegar], "steps": [step]})
+    pipeline.synthesize.return_value = replace(
+        baseline, draft=draft, sent_evidence=("Cup: 240 mL\n1 cup oil", vinegar.original_text),
+    )
 
     if entry == "import":
         assert cli.main(["import", INPUT_URL]) == 0
@@ -279,14 +285,21 @@ def test_normal_import_saves_and_publishes_metric_measurements(entry, pipeline, 
         queue.result.assert_called_once_with(job, "imported", RECIPE_URL)
 
     (published,) = pipeline.publish.call_args.args
-    (row,) = published.ingredients
-    assert (row.quantity, row.unit, row.notes, row.original_text) == (240, "mL", "divided; 1 cup", "1 cup oil")
+    saved_oil, saved_vinegar = published.ingredients
+    assert (saved_oil.quantity, saved_oil.unit, saved_oil.notes, saved_oil.original_text) == (
+        240, "mL", "divided; 1 cup", "1 cup oil",
+    )
+    assert (saved_vinegar.quantity, saved_vinegar.unit, saved_vinegar.notes, saved_vinegar.original_text) == (
+        30, "mL", "2 tablespoons", vinegar.original_text,
+    )
     (instruction,) = published.steps
     assert instruction.instruction == (
-        "Add 240 mL (1 cup) oil. Bake at 180 °C for 35 minutes. Preheat the grill to 180 degrees."
+        "Add 240 mL (1 cup) oil and 30 mL (2 tablespoons) vinegar. Bake at 177 °C for 35 minutes. "
+        "Preheat the grill to 180 degrees. Add 1 lb of butter (250 g)."
     )
     assert instruction.timestamp_seconds == instruction.image_timestamp_seconds == 152
     assert 'Check metric measurement in step 1: no reliable conversion for "180 degrees".' in published.warnings
+    assert 'Check metric measurement in step 1: conflicting equivalents in "1 lb of butter (250 g)".' in published.warnings
 
 
 def test_step_pictures_are_chosen_written_and_published(pipeline, config, capsys):

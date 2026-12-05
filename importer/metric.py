@@ -42,6 +42,7 @@ _ALIASES = {
 _CUP_SPOON = {"cup", "tbsp", "tsp"}
 _MASS = {"g", "kg", "mg", "lb", "oz wt"}
 _TEMPERATURE = {"°C", "°F", "degrees"}
+_PRIMARY = {"g", "ml", "°C"}
 _AMBIGUOUS_VOLUME = {*_CUP_SPOON, "oz", "fl oz", "other volume"}
 _UNITS = {key: re.compile(value, re.I) for key, value in _ALIASES.items()}
 _UNIT = "|".join(f"(?:{value})" for value in _ALIASES.values())
@@ -69,6 +70,7 @@ _CAPACITY = re.compile(
     rf"(?P<measure>{_CAPACITY_UNIT})(?!\w))",
     re.I,
 )
+_PER_MEASURE = re.compile(rf"\s*\(\s*{_ML}\s+(?:each|per\s+(?P<per>{_CAPACITY_UNIT}))\s*\)", re.I)
 _DEFINITION = re.compile(
     r"(?:1\s+|(?:my|our|a|the|each|minha|uma)\s+|(?:i\s+)?(?:use|used)\s+(?:an?\s+)?|(?:a\s+)?medida da\s+)?",
     re.I,
@@ -159,10 +161,18 @@ class _Metric:
     upper: float | None = None
     approximate: bool = False
 
-    def text(self) -> str:
-        number = _display(self.amount)
-        if self.upper is not None:
-            number += f"–{_display(self.upper)}"
+    def text(self, *, round_temperature: bool = False) -> str:
+        lower, upper = self.amount, self.upper
+        if round_temperature and self.unit == "°C":
+            # Use whole degrees by default; keep extra precision for a narrow range.
+            for places in (0, 1):
+                if upper is None or round(lower, places) < round(upper, places):
+                    lower = round(lower, places) or 0
+                    upper = (round(upper, places) or 0) if upper is not None else None
+                    break
+        lower = _display(lower)
+        upper = _display(upper) if upper is not None else None
+        number = f"{lower}–{upper}" if upper is not None else lower
         return f"{'about ' if self.approximate else ''}{number} {self.unit}"
 
 
@@ -192,6 +202,14 @@ def _from_measure(measure: _Measure, capacity: float | None = None) -> _Metric |
     return _convert(measure.unit, measure.amount, measure.upper, capacity)
 
 
+def _per_measure(text: str, unit: str) -> float | None:
+    if match := _PER_MEASURE.match(text):
+        if not match["per"] or _unit(match["per"]) == unit:
+            if (value := _number(match["ml"])) is not None and value > 0:
+                return value
+    return None
+
+
 def _capacities(text: str) -> list[tuple[str, float, bool]]:
     found = []
     for line in text.splitlines():
@@ -205,6 +223,10 @@ def _capacities(text: str) -> list[tuple[str, float, bool]]:
             if (value := _number(match["ml"] or match["volume"])) is not None and value > 0:
                 whole_line = _DEFINITION.fullmatch(f"{before} " if before else "") is not None and not after
                 found.append((_unit(match["reverse"] or match["measure"]), value, whole_line))
+        if "each" in line.lower():
+            for measure in _measurements(line):
+                if measure.unit in _CUP_SPOON and (value := _per_measure(line[measure.match.end():], measure.unit)):
+                    found.append((measure.unit, value, False))
     return found
 
 
@@ -234,21 +256,36 @@ def _pairs(text: str, measures: list[_Measure]) -> Iterator[tuple[_Measure, _Mea
             continue
         end = second.match.end()
         if match["join"] == "(":
-            close = re.match(r"\s*\)", text[end:])
+            close = re.match(r"\s*(?P<total>(?:in\s+)?total\s*)?\)", text[end:], re.I)
             if close is None:
                 continue
-            # A parenthetical volume beside several cups can be the cup size. Require an
-            # explicit equivalence separator for that ordering.
-            if first.unit in _CUP_SPOON and second.unit == "ml" and (first.amount != 1 or first.upper is not None):
+            # A bare capacity after multiple cups can describe each cup (as in PT3).
+            # An adjacent spoon pair is a total unless it names a per-spoon capacity.
+            if first.unit == "cup" and second.unit == "ml" and not close["total"] and (
+                first.amount != 1 or first.upper is not None
+            ):
                 continue
             end += close.end()
-        elif match["join"].lower() in {"or", "ou"} and match["name"].strip() and re.match(
+        elif match["join"].lower() in {"or", "ou", "/"} and match["name"].strip() and re.match(
             r"\s+[^\W\d_]+", text[end:],
         ):
             continue  # "1 cup milk or 200 g cream" is a choice, not an equivalent.
         if re.search(r"\b(?:and|or|then|with|for|to|into|at|e|com|para)\b", match["name"], re.I):
             continue
         yield first, second, match, end
+
+
+def _conflicting_pair(left: _Metric | None, right: _Metric | None) -> bool:
+    if left is None or right is None or left.unit != right.unit:
+        return False
+    if (left.upper is None) != (right.upper is None):
+        return True
+    # Allow customary recipe rounding (350 °F → 180 °C, 1 oz by weight → 30 g), but
+    # check both ends of a range against the independently converted amounts.
+    tolerance = {"abs_tol": 5, "rel_tol": 0} if left.unit == "°C" else {"rel_tol": 0.06}
+    return not math.isclose(left.amount, right.amount, **tolerance) or (
+        left.upper is not None and not math.isclose(left.upper, right.upper, **tolerance)
+    )
 
 
 def _same_amount(measure: _Measure, amount: float) -> bool:
@@ -291,26 +328,33 @@ def _ingredient(
     notes = row.notes
     candidates: list[_Metric] = []
     for first, second, _, _ in _pairs(original, measures):
+        if _conflicting_pair(_from_measure(first), _from_measure(second)):
+            return row, f"Check metric measurement for {row.name}: conflicting equivalents in its source wording."
         if chosen is not first and chosen is not second:
             continue
         other = second if chosen is first else first
         if other.unit in _CUP_SPOON and unit in _FIXED:
             notes = _add_note(notes, other.text)
-        if other.unit not in {"g", "ml"}:
+        if other.unit not in _PRIMARY or (unit in _TEMPERATURE) != (other.unit in _TEMPERATURE):
             continue
-        if chosen and (chosen.upper is None) != (other.upper is None):
+        if (chosen.upper is None) != (other.upper is None):
             continue
         if unit in {"g", "ml"} and other.unit != unit:
             if metric := _from_measure(other):
                 notes = _add_note(notes, metric.text())
             continue
-        if unit not in _AMBIGUOUS_VOLUME and (
-            unit in {"g", "ml"} or unit not in _FIXED or (unit in _MASS) != (other.unit == "g")
-        ):
+        if unit in _PRIMARY:
             continue
-        if metric := _from_measure(other):
-            candidates.append(_Metric(metric.unit, metric.amount, metric.upper,
-                                      _approximate(original, other) or _approximate(original, chosen)))
+        metric = _from_measure(other)
+        if metric is None:
+            continue
+        current = _from_measure(chosen)
+        if current is None and unit not in {*_AMBIGUOUS_VOLUME, "degrees"}:
+            continue
+        if current and current.unit != metric.unit:
+            continue
+        candidates.append(_Metric(metric.unit, metric.amount, metric.upper,
+                                  _approximate(original, other) or _approximate(original, chosen)))
 
     if candidates:
         if unit in _CUP_SPOON and chosen:
@@ -366,38 +410,40 @@ def _instruction(
     measures = [m for m in _measurements(text, rendered=True)
                 if not any(start < m.match.end() and m.match.start() < end for start, end in protected)]
     paired = {}
+    conflicts = []
+    warnings = []
     for first, second, pair, end in _pairs(text, measures):
         if any(start < end and first.match.start() < stop for start, stop in protected):
             continue
+        if (first.unit in _TEMPERATURE) != (second.unit in _TEMPERATURE):
+            continue
         left, right = _from_measure(first), _from_measure(second)
+        start = first.match.start()
+        if _conflicting_pair(left, right):
+            conflicts.append((start, end))
+            warnings.append(f'conflicting equivalents in "{text[start:end]}".')
+            continue
         if (first.upper is None) != (second.upper is None):
             continue
-        # Prefer an explicit metric alternative over recalculating it. Retain the useful
-        # original pair even if it is already metric-first (also the format we emit).
-        has_alternate = first.unit in {*_AMBIGUOUS_VOLUME, "°F", "degrees", "lb", "oz wt", "kg", "l"}
-        already_metric = first.unit in {"g", "ml", "°C"} and second.unit in {
-            *_CUP_SPOON, "oz", "fl oz", "other volume", "°F", "degrees",
-        }
-        same_dimension = (left is None or right is None or left.unit == right.unit)
-        # A non-parenthesized right-hand amount after an ingredient could be a
-        # separate ingredient (e.g. "1 cup milk or 200 g cream").
         if pair["name"].strip() and pair["join"].lower() in {"or", "ou", "/"}:
             continue
-        if has_alternate and right and second.unit in {"g", "ml", "°C"} and same_dimension:
-            if (first.unit in _TEMPERATURE) != (second.unit in _TEMPERATURE):
-                continue
+        same_dimension = left is None or right is None or left.unit == right.unit
+        if first.unit not in _PRIMARY and right and second.unit in _PRIMARY and same_dimension:
             metric_text = f"{pair['approx'] or ''}{right.text()}"
-            alternate = f" ({first.text})" if first.unit in {*_AMBIGUOUS_VOLUME, "°F", "degrees"} else ""
-            paired[first.match.start()] = (end, f"{metric_text}{alternate}{pair['name']}")
-        elif already_metric and (first.unit in _TEMPERATURE) == (second.unit in _TEMPERATURE):
-            paired[first.match.start()] = (end, text[first.match.start():end])
+            paired[start] = (end, f"{metric_text} ({first.text}){pair['name']}")
+        elif left and first.unit in _PRIMARY and second.unit not in _PRIMARY and same_dimension:
+            # Also recognizes the metric-first format emitted above.
+            metric_text = first.text if left.unit == first.match["unit"] else left.text()
+            paired[start] = (end, metric_text + text[first.match.end():end])
 
-    warnings = []
     chunks = []
     cursor = 0
     for measure in measures:
         start, end = measure.match.span()
         if start < cursor:
+            continue
+        pair_end = paired[start][0] if start in paired else end
+        if any(start < stop and conflict_start < pair_end for conflict_start, stop in conflicts):
             continue
         if start in paired:
             end, replacement = paired[start]
@@ -413,6 +459,7 @@ def _instruction(
                 continue
             capacity = None
             metric = None
+            thermal_unit = measure.unit
             if measure.unit in _CUP_SPOON:
                 matches = {
                     equivalent for name, source, equivalent in equivalents
@@ -424,7 +471,9 @@ def _instruction(
                 }
                 if len(matches) == 1:
                     metric = next(iter(matches))
-                if not matches and re.match(rf"\s+(?:of\s+)?{_LIQUID.pattern}{_INGREDIENT_END}", after, re.I):
+                if _PER_MEASURE.match(after):
+                    capacity = _per_measure(after, measure.unit)
+                elif not matches and re.match(rf"\s+(?:of\s+)?{_LIQUID.pattern}{_INGREDIENT_END}", after, re.I):
                     capacity = _capacity(measure.unit, clause, definitions)
             if measure.unit == "degrees" and measure.amount is not None:
                 # An explicit scale in the step's linked recipe frame can disambiguate
@@ -435,14 +484,15 @@ def _instruction(
                     and item.amount == measure.amount and item.upper == measure.upper and _THERMAL.search(frame)
                 }
                 if len(scales) == 1 and not (measure.match["upper"] and measure.upper is None):
-                    metric = _convert(scales.pop(), measure.amount, measure.upper)
+                    thermal_unit = scales.pop()
+                    metric = _convert(thermal_unit, measure.amount, measure.upper)
             metric = metric or _from_measure(measure, capacity)
             if metric is None:
-                warnings.append(measure.text)
+                warnings.append(f'no reliable conversion for "{measure.text}".')
                 continue
             if measure.match["unit"] == metric.unit:
                 continue
-            replacement = metric.text()
+            replacement = metric.text(round_temperature=thermal_unit == "°F")
             if metric.approximate and re.search(rf"{_APPROX}\s*$", before, re.I):
                 replacement = replacement.removeprefix("about ")
             if measure.unit in _CUP_SPOON:
@@ -527,6 +577,5 @@ def normalize_measurements(
                          for frame in frame_lines.get(time, [])]
         instruction, unresolved = _instruction(step.instruction, linked_frames, definitions, equivalents)
         new_steps.append(step.model_copy(update={"instruction": instruction}))
-        warnings.extend(f'Check metric measurement in step {number}: no reliable conversion for "{text}".'
-                        for text in unresolved)
+        warnings.extend(f"Check metric measurement in step {number}: {problem}" for problem in unresolved)
     return rows, new_steps, warnings, supported_metric

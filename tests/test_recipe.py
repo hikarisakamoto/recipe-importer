@@ -245,7 +245,7 @@ def test_metric_measurements_prefer_creator_evidence_and_round_trip():
     assert [step.instruction for step in result.steps] == [
         "Add 240 mL (1 cup) oil and 320 g (2 cups) sugar; stir in about 90 g (2 well-filled tablespoons) butter.",
         "Add 500–1000 mL broth and roughly 59.147059125 mL vinegar.",
-        "Add 1–2 tbsp soy sauce. Bake at 176.666666667–185 °C for about 35 minutes. Rotate the pan 180 degrees.",
+        "Add 1–2 tbsp soy sauce. Bake at 177–185 °C for about 35 minutes. Rotate the pan 180 degrees.",
         "Chill at -20 °C. Add 880 mL (4 cups) whole milk and 300 g (2 1/2 cups) flour.",
         data["steps"][4]["instruction"],
     ]
@@ -314,8 +314,84 @@ def test_metric_measurements_use_the_recipe_capacity_and_keep_preparation_specif
     assert (sugar.quantity, sugar.unit) == (1, "cup")
     assert (chicken.quantity, chicken.unit, chicken.notes) == (500, "g", "up to 500 g")
     assert result.steps[0].instruction == "Add about 66.6666666667 mL (1/3 cup) oil, 1 cup flour, sifted, and 1 tbsp butter."
-    assert result.steps[1].instruction == "Bake at 162.777777778–185 °C for 30 minutes. Stir in 1.500 lb more flour."
+    assert result.steps[1].instruction == "Bake at 163–185 °C for 30 minutes. Stir in 1.500 lb more flour."
     assert 'Check metric measurement in step 2: no reliable conversion for "1.500 lb".' in result.warnings
+
+
+def test_metric_spoon_and_cup_totals_are_distinguished_from_capacities():
+    rows = [
+        ("oil", 2, "tbsp", "2 tablespoons (30 mL) oil", None),
+        ("water", 2, "cups", "2 cups (480 mL total) water", None),
+        ("milk", 2, "cups", "2 cups (200 mL each) milk", None),
+        ("vinegar", 2, "tsp", "2 teaspoons (5 mL per teaspoon) vinegar", None),
+        ("broth", 2, "cups", "2 cups (200 mL) broth", None),
+        ("juice", 1, "tbsp", "up to 1–2 tablespoons (15–30 mL) juice", None),
+    ]
+    evidence = tuple(row[3] for row in rows)
+    data = metric_draft(rows, [
+        "Add 1 cup (120 g) flour and 2 tablespoons (30 mL) oil.",
+        "Add 2 cups (480 mL total) water and 2 cups (200 mL each) milk.",
+        "Add 2 teaspoons (5 mL per teaspoon) vinegar and 2 cups (200 mL) broth.",
+        "Add up to 1–2 tablespoons (15–30 mL) juice.",
+    ])
+    result = validate(data, sent_evidence=evidence)
+    assert [(row.quantity, row.unit, row.notes) for row in result.ingredients] == [
+        (30, "mL", "2 tablespoons"),
+        (480, "mL", "2 cups"),
+        (400, "mL", "2 cups"),
+        (10, "mL", "2 teaspoons"),
+        (2, "cups", None),
+        (15, "mL", "1–2 tablespoons; up to 15–30 mL"),
+    ]
+    assert [step.instruction for step in result.steps] == [
+        "Add 120 g (1 cup) flour and 30 mL (2 tablespoons) oil.",
+        "Add 480 mL (2 cups) water and 400 mL (2 cups) (200 mL each) milk.",
+        "Add 10 mL (2 teaspoons) (5 mL per teaspoon) vinegar and 2 cups (200 mL) broth.",
+        "Add up to 15–30 mL (1–2 tablespoons) juice.",
+    ]
+    assert [warning for warning in result.warnings if warning.startswith("Check metric measurement")] == [
+        "Check metric measurement for broth (Batter): no reliable conversion for 2 cups.",
+        'Check metric measurement in step 3: no reliable conversion for "2 cups".',
+    ]
+    assert validate(result.model_dump(exclude={"source", "provenance", "schema_version"}), sent_evidence=evidence) == result
+
+
+def test_metric_fixed_equivalents_review_conflicts_and_allow_rounded_pairs():
+    rows = [
+        ("butter", 1, "lb", "1 lb of butter (250 g)", None),
+        ("broth", 250, "mL", "250 mL broth (1 L)", None),
+        ("chicken", 1, "lb", "1 lb chicken (450 g)", None),
+        ("vinegar", 0.5, "L", "0.5–1 L vinegar (500–600 mL)", None),
+        ("chocolate", 1, "oz by weight", "1 oz by weight (30 g) chocolate", None),
+    ]
+    evidence = tuple(row[3] for row in rows)
+    instructions = [
+        "Add 1 lb of butter (250 g) and 250 mL broth (1 L). Then add 1 lb chicken (450 g).",
+        "Add 0.5–1 L vinegar (500–600 mL). Preheat to 350 °F / 100 °C.",
+        "Bake at 350 °F / 180 °C for 20 minutes. Then bake at about 350 °F for 5 minutes.",
+        "Chill between 34–34.5 °F for 10 minutes. Heat to 180.5 degrees Celsius. Add 1 oz by weight (30 g) chocolate.",
+    ]
+    result = validate(metric_draft(rows, instructions), sent_evidence=evidence)
+    assert [(row.quantity, row.unit, row.original_text) for row in result.ingredients] == [
+        (1, "lb", evidence[0]), (250, "mL", evidence[1]), (450, "g", evidence[2]), (0.5, "L", evidence[3]),
+        (30, "g", evidence[4]),
+    ]
+    assert [step.instruction for step in result.steps] == [
+        "Add 1 lb of butter (250 g) and 250 mL broth (1 L). Then add 450 g (1 lb) chicken.",
+        instructions[1],
+        "Bake at 180 °C (350 °F) for 20 minutes. Then bake at about 177 °C for 5 minutes.",
+        "Chill between 1.1–1.4 °C for 10 minutes. Heat to 180.5 °C. Add 30 g (1 oz by weight) chocolate.",
+    ]
+    assert result.warnings == [
+        "Check metric measurement for butter: conflicting equivalents in its source wording.",
+        "Check metric measurement for broth: conflicting equivalents in its source wording.",
+        "Check metric measurement for vinegar: conflicting equivalents in its source wording.",
+        'Check metric measurement in step 1: conflicting equivalents in "1 lb of butter (250 g)".',
+        'Check metric measurement in step 1: conflicting equivalents in "250 mL broth (1 L)".',
+        'Check metric measurement in step 2: conflicting equivalents in "0.5–1 L vinegar (500–600 mL)".',
+        'Check metric measurement in step 2: conflicting equivalents in "350 °F / 100 °C".',
+    ]
+    assert validate(result.model_dump(exclude={"source", "provenance", "schema_version"}), sent_evidence=evidence) == result
 
 
 def test_step_time_is_not_snapped_to_a_nearby_transcript_marker():

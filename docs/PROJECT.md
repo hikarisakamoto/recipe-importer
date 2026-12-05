@@ -706,7 +706,10 @@ Source videos may be in Japanese, English or Portuguese. Recipe output is always
 ingredients and cooking instructions use °C for temperatures, mL for liquid volumes, and g for weights when the
 conversion is supported. Preserve cups and spoons as secondary context, with grams when the recipe gives a reliable
 equivalent for that ingredient and preparation. Keep the stated amount and flag material ambiguity in the import
-warnings when conversion would require guessing the scale, measure standard, or density.
+warnings when conversion would require guessing the scale, measure standard, or density. Distinguish an explicit
+total from a stated capacity per cup or spoon. Keep normally rounded source equivalents; retain materially
+contradictory fixed-unit pairs for review. In instructions, converted temperatures usually display in whole °C,
+with additional precision when needed to preserve a range.
 
 Preserve original ingredient names where translation would introduce ambiguity.
 
