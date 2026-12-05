@@ -109,8 +109,10 @@ whether the Inbox received every result or what happened to the failed jobs afte
 
 **Reachability (2026-12-04).** Mealie, the Inbox, and SSH on the HomeLab were reported unreachable from the
 main PC at the time of this documentation update. The results above describe the earlier deployment checks.
-Phone submission while the PC is physically off and automatic import after boot remain unverified and are
-tracked separately in nonblocking recipe-ryy.10.
+
+**Deferred boot check (recipe-ryy.10).** Phone submission while the PC is physically off and scheduled import
+after boot remain unverified and are outside the launch criteria. Revisit at an approved shutdown and boot
+window with an agreed Ollama startup method.
 
 ## 3. Test videos
 
@@ -439,14 +441,11 @@ snapshots stay in the git-ignored `temporary/822-15/`, not in the repository.
   behaviour rests on the source audit only. So does the regeneration of ingredient row IDs: the run's API responses
   carry no ingredient row ID, only `referenceId`.
 
-**Status.** Under the task's strict acceptance, a rename may change only `name`, `slug` and the update times. No
-supported v3.31.0 path meets that, because every one gives the steps new IDs (source audit; observed for single
-PATCH). Owner decision pending, between two options:
-- accept regenerated step and ingredient row IDs as Mealie-internal keys outside the preserved content and links,
-  with every other check kept exact;
-- do not rename on v3.31.
-
-Nothing was renamed on the HomeLab, and the dry-run draft is not merged.
+**Status.** Retrospective title cleanup is optional and deferred. No supported v3.31.0 update path preserves
+internal row IDs (source audit; instruction ID regeneration observed for single PATCH). Revisit only if the
+owner requests a live review and accepts the ID changes. Hold slug changes that would break or may affect
+stored links; any batch of writes requires separate approval and a verified backup. No production recipes
+were renamed.
 
 ### Inbox recipe links after a rename (2026-12-05, recipe-ryy.11)
 
@@ -3170,12 +3169,12 @@ quantities from the retry alone.
 | Chocolate pastry sticks `x-RcY7Z9aio` | none / 0 | both VAD-negative | Both empty; no full decode. |
 | Chicken stir-fry `lxt-mNouhSM` | `en-US` / 24 | `en` 0.999849 / `en` 0.999794 | Identical English transcript (21 segments), captions and warnings. |
 | Curau `kL8VwzRQDVg` | `pt-BR` / 22 | `pt` 0.999492 / `pt` 0.999563 | Identical Portuguese transcript (9 segments), captions and warnings. |
-| Crazy Frog, *Axel F* `k85mRPqvMbE` | `bg` / 7 | `en` 0.988591 / VAD-negative | Identical: the existing path decodes in `bg`, warns of the mismatch, and emits one segment of rhythmic vocalizations (0.55–14.11 s), with separate captions. The new retry does not run. |
+| Crazy Frog, *Axel F* `k85mRPqvMbE` | `bg` / 7 | `en` 0.988591 / VAD-negative | Identical: the existing path decodes in `bg`, warns of the mismatch, and emits one segment (0.55–14.11 s), with separate captions. The new retry does not run. |
 | Darude, *Sandstorm* `y6120QOlsfU` | `es` / 10 | both VAD-negative | Both empty; no full decode. The same warning that Whisper heard no speech despite caption text remains, and captions are not returned as evidence. |
 
 The pastry and captioned instrumental controls stayed empty. The
-speech-like music example exposed an existing false-speech result on
-both arms. Neither music sample exercised the new decode branch:
+speech-like music example yielded the same unverified segment in
+both arms. Neither captioned music sample exercised the new decode branch:
 *Axel F* had a confident probe and *Sandstorm* had no VAD-positive
 probe. The live replay therefore found no change on these controls,
 but does not establish the rate of false speech on music that meets
@@ -3226,20 +3225,16 @@ warning and returned seven separate caption lines. The comparison checked
 whether the transcript stage returned a separate caption track and counted
 its lines; it did not test caption accuracy or use by downstream synthesis.
 
-The konnakol text falls within what appears to be a performance of
-rhythmic syllables and drums, as identified by the source title and
-the performers visible at that timestamp. The instruments video is
-described by its creator as a composed and recorded song, and the
-frames show instrumental performance during the emitted segment.
-Both are likely retry-induced false speech, pending listening
-confirmation. The audio could not be independently listened to in
-this session; source descriptions and credits, timed captions, frames,
-and model output are not a human audio reference. A supplemental CPU
-decode without VAD returned an English phrase on both *Axel F*
-excerpts (consistent with a documented sample in the track) and a singing
-marker on the yodel.
-Those are diagnostic outputs only and do not establish that the
-matched-language text in the production A/B was spoken.
+**Listening confirmation (2026-12-05).** The owner heard rhythmic vocalizations with drums in the
+konnakol duet (9.03–10.05 s) and instruments only in *111 instruments* (5.60–6.46 s). Neither span
+contained spoken words. These are two confirmed false-speech outputs from the caption-gated retry:
+both baselines were empty, and the konnakol result reproduced in two Vulkan A/B runs.
+
+The existing confident-probe branch produced matching output in both arms for *Axel F*, the Niotech &
+Vaent remix, and the yodel. All three spans were outside this listening check and remain unverified.
+A supplemental CPU decode without VAD returned an English phrase on both *Axel F* excerpts and a
+singing marker on the yodel; those diagnostics do not establish whether the A/B emissions match actual
+speech.
 
 Real-narration controls reproduced recipe-822.11: Kingfish
 (`-N0BW1taFD0`) had no baseline transcript and recovered 12 Marathi
@@ -3247,6 +3242,12 @@ segments with 43 separate caption lines after one gated decode; the
 language warning remained. The confident English chicken stir-fry
 (`lxt-mNouhSM`) returned identical text and timestamps (21 segments),
 24 separate caption lines, and no warnings in both arms.
+
+**Disposition.** The transcription policy stays unchanged. Targeted mitigation (recipe-822.16) is
+optional and deferred; production evidence could warrant prioritizing it. Any policy change requires
+independently classifying the three existing-branch spans and showing that a candidate removes the
+confirmed false outputs while retaining the Kingfish recovery, confident narration, and separate
+caption evidence.
 
 ## Sparse Shorts: localized labels and independent action evidence (2026-12-03, recipe-822.7)
 
@@ -3348,11 +3349,19 @@ Fettuccine retained all 16 ingredient rows, eight steps and three warnings. Its 
 still supplied the onion and composite sauce; the footage supported the chicken, sauce and pasta
 work without establishing the detailed formulation.
 
+**CPU tracking diagnostic (2026-12-05).** On Strawberry's withdrawal at 8.0–9.5 s, a fixed RGB patch
+matcher used hand-selected fork and jar-lip anchors. The fork match became ambiguous at about 8.1 s
+and the jar patch changed appearance by 8.5 s; neither track lasted through the action. The reverse
+and second-clip controls were skipped after that failure. This rules out the tested matcher on this
+span; other tracking methods were untested.
+
 **Decision.** Keep the current automatic importer. The localized label pass added cost without a
 usable timed label and the action audit failed to recover Strawberry's coating, introduced an
 unsupported pour on Cones, and capped on Steaks. The existing frames already contain direct
-evidence of dipping and torching, so this trial does not support sampling more frames. The
-recipe-822.7 accuracy criterion remains unmet. `uv run --locked pytest -q`: 1,487 passed.
+evidence of dipping and torching, so this trial does not support sampling more frames. The accuracy
+criterion remains unmet and further work is optional and deferred. Revisit only with a materially
+different method that can identify timestamped object contact and abstain on ambiguous motion.
+No production changes. `uv run --locked pytest -q`: 1,487 passed for the localized-label and action trials.
 
 ## Post-draft dish naming trials (2026-12-04, recipe-822.14)
 
