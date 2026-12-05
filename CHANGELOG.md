@@ -2,6 +2,20 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.3] - 2026-12-05
+
+### Added
+
+- Add an operator-only [metric backfill workflow](docs/METRIC-BACKFILL.md) with a read-only preview,
+  backup checks, verified edits, and guarded rollback for existing Mealie recipes.
+
+### Fixed
+
+- Include mL for liquid quantities in new recipes when the source provides a conversion or identifies
+  the measuring convention. Flag unresolved amounts instead of guessing a cup size or density.
+- Recognize oven settings within mixed-method instructions and preserve the rest of the step when
+  backfilling. Leave ambiguous temperatures and unsupported liquid conversions for review.
+
 ## [0.2.2] - 2026-12-05
 
 ### Fixed
