@@ -3524,3 +3524,19 @@ configuration was used. The staging runner and detailed snapshots are local igno
 The [operator workflow](METRIC-BACKFILL.md) requires independent review, a fresh verified backup and an
 exclusive writer window. Staging verified API content rollback, not a full instance restore. The fixture
 does not quantify live eligibility.
+
+**Preview follow-up.** The owner reported holding all eight proposals from the initial 54-recipe read-only
+preview: five were formatting-only, and the rest warranted review of adjacent ingredient or cooking steps.
+The operator also reported 78 missing-or-ambiguous target-unit holds. The live catalog was not inspected for
+this investigation. The exact upstream `mealie/repos/seed/resources/units/locales/en-US.json` defines
+`gram`/`grams` with abbreviation `g` and `milliliter`/`milliliters` with `ml`; the initial exact-symbol
+matcher rejected that shape.
+
+A second pinned container run exercised the real English unit seeder and the format-2 workflow. With no
+targets, preview reported two missing `g` rows and one missing `mL` row; the held `g` row linked to the roast
+step was identified explicitly. With seeded targets, preview proposed `one pound` → `453.592 g`,
+`half a pound` → `226.796 g`, and `1 liter` → `1000 mL`, as well as both explicit Fahrenheit oven settings.
+Metric typography, cup amounts, and a separate food-doneness temperature were left unchanged. Conflicting
+labels, incompatible metadata, qualifiers, and mismatched word amounts were held in checks against the
+synthetic catalog/recipe. Apply and content rollback passed the strict recipe, media, link, and association
+checks again. This does not establish how many of the reported live holds the new matcher will resolve.

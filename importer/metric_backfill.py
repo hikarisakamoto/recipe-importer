@@ -24,12 +24,22 @@ from importer.config import ConfigError, load_config
 from importer.recipe import Ingredient, Step, timestamp_link, youtube_url
 
 VERSION = "3.31.0"
-FORMAT = 1
+FORMAT = 2
 MEASURE_FIELDS = ("quantity", "unit")
 LISTS = ("recipeIngredient", "recipeInstructions")
 SHA = re.compile(r"[0-9a-f]{64}")
 ASSET = re.compile(r"[A-Za-z0-9_-]+\.webp")
 TARGETS = {"g": "gram", "mL": "milliliter"}
+# Exact symbols and English names, including the pinned Mealie seed catalog.
+TARGET_LABELS = {
+    "g": {"g", "gram", "grams"},
+    "mL": {"ml", "milliliter", "milliliters", "millilitre", "millilitres"},
+}
+WORD_AMOUNTS = {"half a": "0.5", "one": "1", "two": "2", "three": "3", "four": "4"}
+OVEN_SETTING = re.compile(
+    r"\b(?:(?:bake|roast|broil)\s+at|(?:preheat|heat|set)\s+(?:the\s+|your\s+)?"
+    r"(?:oven|air fryer)\s+(?:to|at))\s*$", re.I,
+)
 SOURCE_STANDARDS = {
     "lb": ("pound", 1), "oz wt": ("ounce", 1), "kg": ("kilogram", 1), "mg": ("gram", .001),
     "g": ("gram", 1), "ml": ("milliliter", 1), "cl": ("milliliter", 10), "dl": ("milliliter", 100),
@@ -145,16 +155,39 @@ def _unit_names(unit):
 
 
 def _target_unit(units, name):
-    matches = [unit for unit in units if mealie.name_key(name) in _unit_names(unit)]
+    labels = TARGET_LABELS[name]
+    standard = (TARGETS[name], 1)
+    matches = [unit for unit in units if labels & _unit_names(unit)
+               or (unit["standardUnit"], unit["standardQuantity"]) == standard]
+    if not matches:
+        return None, "missing"
     if len(matches) != 1:
-        return None
+        return None, "ambiguous"
     unit = matches[0]
-    if unit["name"] != name or _unit_names(unit) != {name.casefold()}:
-        return None
-    if (unit["standardUnit"], unit["standardQuantity"]) not in {(None, None), (TARGETS[name], 1)}:
-        return None
+    if (mealie.name_key(unit["name"]) not in labels or not _unit_names(unit) <= labels
+            or (unit["standardUnit"], unit["standardQuantity"]) not in {(None, None), standard}):
+        return None, "incompatible"
     # Catalog and nested DTOs share the same fields, except for catalog scope.
-    return {key: value for key, value in unit.items() if key != "groupId"}
+    return {key: value for key, value in unit.items() if key != "groupId"}, None
+
+
+def _ingredient_evidence(original, source_unit, food):
+    """Translate exact word evidence; never fall back to another number on a mixed line."""
+    words = "|".join(WORD_AMOUNTS)
+    names = "|".join(re.escape(name) for name in (food["name"], food.get("pluralName")) if name)
+    aliases = metric._FIXED[source_unit][1]
+    phrase = rf"(?P<amount>{words})\s+(?:{aliases})"
+    if names and (match := re.fullmatch(rf"\s*{phrase}\s+(?:of\s+)?(?:{names})\s*\.?\s*", original, re.I)):
+        # This is temporary evidence for the released normalizer; the stored quote stays exact.
+        return WORD_AMOUNTS[match["amount"].lower()] + original[match.end("amount"):]
+    if re.search(rf"\b(?:{words}|half|five|six|seven|eight|nine|ten|quarter|a|an)\s+(?:{aliases})(?!\w)",
+                 original, re.I):
+        return ""
+    return original
+
+
+def _hold(reason, **details):
+    return None, {"reason": reason, **details}
 
 
 def _ingredient_change(row, units):
@@ -162,10 +195,10 @@ def _ingredient_change(row, units):
         return None, None
     name = row["unit"]["name"]
     source_unit = metric._unit(name)
-    if source_unit in {"g", "ml"} and name in TARGETS:
+    if source_unit in {"g", "ml"}:
         return None, None
     if source_unit not in metric._FIXED:
-        return None, "unit is not an unambiguous fixed measure"
+        return _hold("unit is not an unambiguous fixed measure")
     source = row["unit"]
     catalog_matches = [unit for unit in units if mealie.name_key(name) in _unit_names(unit)]
     declared = source["standardUnit"], source["standardQuantity"]
@@ -173,36 +206,38 @@ def _ingredient_change(row, units):
             or {key: value for key, value in catalog_matches[0].items() if key != "groupId"} != source
             or any(metric._unit(label) != source_unit for label in _unit_names(source))
             or declared != (None, None) and declared != SOURCE_STANDARDS.get(source_unit)):
-        return None, "source unit catalog needs review"
+        return _hold("source unit catalog needs review")
     quantity, original = row["quantity"], row["originalText"]
     if (not row["food"] or row["referencedRecipe"] is not None or not isinstance(original, str)
             or type(quantity) not in (int, float) or not math.isfinite(quantity) or quantity <= 0):
-        return None, "missing structured ingredient evidence"
-    measures = metric._measurements(original)
+        return _hold("missing structured ingredient evidence")
+    evidence = _ingredient_evidence(original, source_unit, row["food"])
+    measures = metric._measurements(evidence)
     matches = [measure for measure in measures if measure.unit == source_unit and measure.amount == quantity]
     if (len(measures) != 1 or len(matches) != 1 or matches[0].match["upper"] or matches[0].qualifier
             or re.search(r"[;=|]|\b(?:or|ou)\b", original, re.I)):
-        return None, "missing or ambiguous original amount"
+        return _hold("missing or ambiguous original amount")
     # Notes are preserved verbatim. Keep rows with a separate measurement, range, or qualifier for review.
     note = row["note"] or ""
-    if re.search(r"\d|[~≈¼-¾⅐-⅞]", note) or metric._PREPARATION.search(note) or metric._LIMIT.search(note):
-        return None, "ingredient note needs review"
+    if ((evidence != original and note.strip()) or re.search(r"\d|[~≈¼-¾⅐-⅞]", note)
+            or metric._PREPARATION.search(note) or metric._LIMIT.search(note)):
+        return _hold("ingredient note needs review")
     ingredient = Ingredient.model_validate(
         {"name": row["food"]["name"], "quantity": quantity, "unit": name, "notes": row["note"],
-         "section": row["title"], "optional": False, "originalText": original}, by_name=True,
+         "section": row["title"], "optional": False, "originalText": evidence}, by_name=True,
     )
     converted, _, warnings, _ = metric.normalize_measurements([ingredient], [], [])
     result = converted[0]
     if warnings or result.notes != ingredient.notes or result.unit not in TARGETS:
-        return None, "no lossless fixed ingredient conversion"
+        return _hold("no lossless fixed ingredient conversion")
     if (result.quantity, result.unit) == (quantity, name):
         return None, None
     new_quantity = mealie._quantity(result.quantity)
     if not new_quantity:
-        return None, "quantity below Mealie precision"
-    unit = _target_unit(units, result.unit)
+        return _hold("quantity below Mealie precision")
+    unit, problem = _target_unit(units, result.unit)
     if unit is None:
-        return None, "missing or ambiguous existing metric unit"
+        return _hold(f"{problem} existing metric unit", targetUnit=result.unit, targetProblem=problem)
     return {"quantity": new_quantity, "unit": unit}, None
 
 
@@ -222,20 +257,28 @@ def _step_change(text, recipe, assets):
         if body.endswith(suffix):
             body = body.removesuffix(suffix)
     if re.search(r"[\n\r<>`\\\[\]_*&]|://", body):
-        return None, "step markup needs review"
+        return _hold("step markup needs review")
     measures = metric._measurements(body, rendered=True)
     if not measures:
         return None, None
     if (any(metric._pairs(body, measures)) or re.search(r"[=|]|\b(?:or|ou)\b", body, re.I)
             or any(measure.qualifier or measure.unit not in {*metric._FIXED, "°C", "°F"}
                    or measure.match["unit"] in {"C", "F"} for measure in measures)):
-        return None, "step alternatives or qualifiers need review"
+        return _hold("step alternatives or qualifiers need review")
+    if all(measure.unit in {"g", "ml", "°C"} for measure in measures):
+        return None, None
+    for measure in measures:
+        if measure.unit == "°F" and (
+            not OVEN_SETTING.search(body[:measure.match.start()])
+            or not re.match(r"\s*(?:for\b|[.!?;]|$)", body[measure.match.end():], re.I)
+        ):
+            return _hold("Fahrenheit needs review outside an explicit oven or air-fryer setting")
     step = Step.model_validate(
         {"instruction": body, "timestamp_seconds": None, "image_timestamp_seconds": None}, by_name=True,
     )
     _, converted, warnings, _ = metric.normalize_measurements([], [step], [])
     if warnings:
-        return None, "ambiguous step measure"
+        return _hold("ambiguous step measure")
     if converted[0].instruction == body:
         return None, None
     return converted[0].instruction + text[len(body):], None
@@ -246,16 +289,25 @@ def _changes(recipe, units):
     for key in LISTS:
         for index, row in enumerate(recipe[key]):
             if key == "recipeIngredient":
-                after, reason = _ingredient_change(row, units)
+                after, hold = _ingredient_change(row, units)
                 before = {field: row[field] for field in MEASURE_FIELDS}
             else:
-                text, reason = _step_change(row["text"], recipe, recipe["assets"])
+                text, hold = _step_change(row["text"], recipe, recipe["assets"])
                 after = {"text": text} if text is not None else None
                 before = {"text": row["text"]}
             if after is not None:
                 changes.append({"field": key, "index": index, "before": before, "after": after})
-            if reason:
-                held.append({"field": key, "index": index, "reason": reason})
+            if hold:
+                hold.update(field=key, index=index)
+                if key == "recipeIngredient":
+                    reference = row["referenceId"]
+                    hold.update(referenceId=reference, relatedStepIndexes=[
+                        position for position, step in enumerate(recipe["recipeInstructions"])
+                        if any(ref["referenceId"] == reference for ref in step["ingredientReferences"])
+                    ])
+                else:
+                    hold["stepId"] = row["id"]
+                held.append(hold)
     return changes, held
 
 
@@ -309,7 +361,11 @@ def preview(api):
             row.update(before=recipe, changes=changes, media=_media(api, recipe))
         rows.append(row)
     counts.update(row["status"] for row in rows)
-    return {"format": FORMAT, "target": target, "counts": dict(counts), "recipes": rows}
+    holds = [hold for row in rows for hold in row.get("held", [])]
+    target_holds = {name: dict(Counter(hold["targetProblem"] for hold in holds if hold.get("targetUnit") == name))
+                    for name in TARGETS}
+    return {"format": FORMAT, "target": target, "counts": dict(counts) | {"targetUnitHolds": target_holds},
+            "recipes": rows}
 
 
 def _backup_media(archive, digest, identifier):

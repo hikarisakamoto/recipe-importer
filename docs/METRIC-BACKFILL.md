@@ -18,6 +18,11 @@ Preview uses authenticated GETs exclusively. It prints counts and the manifest's
 include the UUID, full before snapshot, exact proposed changes, held rows with reasons, and media checksums.
 A held row is omitted from the proposal even when another row of the same recipe qualifies. No entry is
 approved by preview. Treat reported inventory drift as a reason to run a fresh preview.
+Use a fresh format-2 manifest; this version does not accept earlier manifests or receipts.
+Held rows identify the ingredient reference or step ID and include zero-based indexes. Ingredient holds also
+list any steps that explicitly reference them. An empty list means no stored link; review the other steps in
+the recipe for unresolved directions too. The printed `targetUnitHolds` totals distinguish missing,
+ambiguous, and incompatible `g` and `mL` targets without exposing recipe content.
 
 Authorize only a recipe whose identity and lack of prior content edits you can corroborate independently,
 for example with the original import record and retained evidence. Verify the proposed amounts and instruction
@@ -30,10 +35,16 @@ is a marker, not a verifiable digest of the current recipe.
 
 The workflow uses the v0.2.2 normalizer with fixed unit definitions and no recovered source substitutions.
 Ingredient lines must retain one matching quoted amount, an unambiguous catalog unit, and an existing metric
-target unit. Cups/spoons, unspecified ounces or temperatures, conflicting alternatives, and conversions that
-would need an ingredient-note change are held. Instruction text with unrecognized markup is held; exact
-publisher-generated timestamp and image suffixes are preserved. The reviewer can decline the whole UUID if
-converting only the proposed rows would make the recipe inconsistent. Do not edit the manifest to select rows.
+target unit. `one` through `four` and `half a` also qualify when the entire quote names the exact stored food
+and unit, the structured quantity agrees, and there is no separate ingredient note to reconcile. The quote
+itself stays intact. A target must be a single compatible catalog entry using only the canonical symbol or
+exact English name(s), including Mealie's seeded `gram` and `milliliter`. The tool never creates units.
+
+Cups/spoons, unspecified ounces or temperatures, and conflicting alternatives are held. Formatting-only
+changes like `200 ml` → `200 mL` are not proposed. Fahrenheit conversion is limited to explicit oven or
+air-fryer settings; food doneness and internal temperatures stay held. Instruction text with unrecognized
+markup is held; exact publisher-generated timestamp and image suffixes are preserved. Decline the whole UUID
+if converting only the proposed rows would make the recipe inconsistent. Do not edit the manifest to select rows.
 
 ## 2. Establish the write window and backup
 
