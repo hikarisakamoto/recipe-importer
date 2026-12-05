@@ -433,7 +433,8 @@ snapshots stay in the git-ignored `temporary/822-15/`, not in the repository.
   - Without a session, any private recipe answers 404 (`spa/__init__.py:223-231, 245-246`). This request therefore
     shows nothing about what a logged-in member gets for the old slug or the UUID page URL.
   - No UUID page URL was requested, and no browser check was made.
-  - The runner now requests these pages with a login cookie, but that version has not run.
+  - The separate [Inbox receipt browser check](#inbox-recipe-links-after-a-rename-2026-12-05-recipe-ryy11)
+    below verifies these routes with a real login.
 - **Not exercised at runtime.** Bulk PUT/PATCH, UI saves and a successful single PUT were not run, so their step-ID
   behaviour rests on the source audit only. So does the regeneration of ingredient row IDs: the run's API responses
   carry no ingredient row ID, only `referenceId`.
@@ -446,6 +447,31 @@ PATCH). Owner decision pending, between two options:
 - do not rename on v3.31.
 
 Nothing was renamed on the HomeLab, and the dry-run draft is not merged.
+
+### Inbox recipe links after a rename (2026-12-05, recipe-ryy.11)
+
+On the same pinned Mealie v3.31.0 digest above, headless Chromium opened the links as full page navigations
+against a fresh, loopback-only rootless Podman instance. A synthetic non-admin group member logged in through
+Mealie's form (`GET /api/users/self` returned 200 and the expected member). The member owned one private
+synthetic recipe. A name-only PATCH by UUID changed its slug and kept its UUID and privacy setting.
+
+| Signed-in navigation | HTML document | App's recipe API request | What Chromium showed |
+|---|---:|---:|---|
+| Original slug before rename | 200 | 200 | Original title and instructions |
+| Original slug after rename | 404 | 404 | “No Entry Found”; no redirect or recipe |
+| Current slug after rename | 200 | 200 | Renamed title and instructions |
+| UUID before and after rename | 404 both times | 200 both times | Original, then renamed title and instructions; URL stayed on the UUID |
+
+In fresh signed-out browser contexts (`/api/users/self` returned 401), both the current slug and UUID URLs
+for this private recipe returned 404 for the HTML and for the public recipe API request. Mealie routed to
+login with the original path as the redirect target. After login, both links resumed to that path and
+rendered the renamed recipe. No recipe content appeared before login.
+
+**Receipt limit.** The UUID works here because the JavaScript app starts from Mealie's 404 response and
+fetches the recipe by UUID. The server recognizes only the slug as a recipe page and Mealie emits slug-based
+page URLs. No supported stable private recipe page was found on this pin. Inbox `imported` and duplicate
+`skipped` receipts therefore still store the slug URL; an already stored link stops opening the recipe when
+that slug changes. There was no receipt code or data change.
 
 ### Languages (source review, 2026-11-28)
 
