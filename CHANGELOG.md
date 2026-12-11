@@ -2,6 +2,14 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0] - 2026-12-11
+
+### Added
+
+- File clearly named dishes under a Mealie category when publishing through the CLI or Inbox. Reuse an
+  equivalent category when available, preserve recipe tags, and leave ambiguous titles unfiled.
+- Add a [read-only preview](docs/CATEGORY-BACKFILL.md) for missing categories on previously imported recipes.
+
 ## [0.2.3] - 2026-12-05
 
 ### Added
