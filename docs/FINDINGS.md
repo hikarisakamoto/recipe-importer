@@ -92,8 +92,8 @@ The fix turns TERM, HUP and INT into an exit, and records what it stopped in a m
 or the next backup uses. It also locks out overlapping runs. `tests/test_backup.py` covers 35 cases with a fake
 Docker that finishes a stop after its client dies.
 
-- **The fix:** all 35 cases pass under bash as `sh`. The first 33 also passed under Ubuntu's dash 0.5.12; the two
-  added for the `--recover` race below have not run under dash yet.
+- **The fix:** all 35 cases pass under bash as `sh`. The first 33 passed under Ubuntu's dash 0.5.12 here; the
+  reviewer then ran all 35 under Ubuntu's dash 0.5.12-12ubuntu3, the release v0.3.1's script and tests.
 - **v0.3.0 under dash:** TERM, HUP or INT during the stop, the copy or the restart ended the run with the signal
   and left both services stopped.
 - **v0.3.0 under bash:** a TERM, HUP or INT during the stop also left both services stopped. Docker finished the
@@ -143,6 +143,14 @@ Docker is still doing. A normal boot costs nothing more: without a marker, `--re
 cases cover a KILL during the backup's stop and during the restart's stop. Without the change both fail under
 bash as `sh`: the start leaves the services Docker is still stopping alone, and `--recover` is still waiting for
 them to report healthy after 120 s.
+
+**A signal after the restart (2026-12-11, recipe-kty).** Found by the homelab side while building a wrapper around
+the backup, in real nested Docker, and confirmed in v0.3.1's source: once the restart was done the script dropped its
+handlers, so a TERM, HUP or INT during the health check (up to about 4 minutes with both services) ended it with no
+line in `backup.log`. The archive was complete and the services were running, but readers of the log's last line
+saw no result. Since v0.3.2 the run logs one error line naming the archive instead. Four cases cover it (each signal
+to the job, TERM to the script alone, an error), plus an unhealthy service that still ends with only the completion
+line; 41 cases pass under bash as `sh`. They have not run under dash: no dash binary is installed here.
 
 ### Home Import Inbox v0.2.0 (2026-12-03–04, recipe-ryy.8)
 

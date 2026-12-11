@@ -181,6 +181,10 @@ The backup starts again only the services it stopped; a service that was already
 - **TERM, HUP or INT** (a hang-up, Ctrl-C, or a stop that signals the job): the run starts the services again and
   exits with status 143, 129 or 130. A further signal does not cut that restart short. Instead of the completion
   line it logs `backup: error: ended by TERM; started mealie inbox again`.
+- **A signal or an error after the restart** (during the health check, before the completion line): the archive is
+  complete and the services run, so nothing starts again. Instead of the completion line the run logs
+  `backup: error: ended by TERM after the copy; mealie-<start>.tar.gz is complete; started mealie inbox again, health
+  not reported` and exits with the signal's status (or the error's).
 - **A kill, or a shutdown during the run:** the services stay stopped and the marker stays. At shutdown, nothing
   signals cron's jobs before the last TERM and KILL to every process, when Docker has already stopped; after the
   boot Docker's `unless-stopped` does not start a container that was stopped by hand. A kill during the restart

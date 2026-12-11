@@ -2,6 +2,14 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Fixed
+
+- A TERM, HUP or INT, or an error, after the nightly backup has started Mealie and the Inbox again (during its
+  health check) no longer ends the run without any line in `backup.log`: it logs one error line naming the complete
+  archive. The archive and the services were already fine.
+
 ## [0.3.1] - 2026-12-11
 
 ### Fixed
@@ -104,6 +112,9 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Extraction can miss or misread ingredient amounts, omit details, or choose inaccurate timestamps. See the
 [end-to-end accuracy findings](docs/FINDINGS.md#accuracy-of-the-published-recipe-data) for known limitations.
 
+[0.3.1]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.3.1
+[0.3.0]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.3.0
+[0.2.3]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.2.3
 [0.2.2]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.2.2
 [0.2.1]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.2.1
 [0.2.0]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.2.0

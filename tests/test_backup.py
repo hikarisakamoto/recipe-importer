@@ -6,7 +6,8 @@ name the shell that ran.
 
 The fake keeps each service's state in a file. Like the daemon, it finishes a stop by itself after a delay, also when
 the `docker compose stop` that asked for it is killed, and `start` does nothing to a container that is still
-stopping. One-shot pauses (`block`) hold the run in the stop, the copy or the restart until the test signals it.
+stopping. One-shot pauses (`block`) hold the run in the stop, the copy, the restart or the health check until the test
+signals it.
 While paused in `docker compose`, the fake acts like Compose: it handles TERM and INT even when its caller ignores
 them, and exits with 128 + the signal number.
 """
@@ -51,8 +52,9 @@ fi
 case $1 in
     version) exit 0 ;;
     inspect)
+        block health plain
         [ "$(state "${4#cid-}")" = running ] || exit 1
-        echo healthy
+        if [ -e "$F/unhealthy-${4#cid-}" ]; then echo unhealthy; else echo healthy; fi
         exit 0
         ;;
     compose) ;;
@@ -68,6 +70,7 @@ case $command in
             # A container that is still stopping is running.
             for s in mealie inbox; do [ "$(state "$s")" = stopped ] || echo "$s"; done
         else
+            [ ! -e "$F/fail-ps" ] || exit 1
             echo "cid-$2"
         fi
         ;;
@@ -413,6 +416,77 @@ def test_failed_copy_restarts_and_reports(rig):
     assert rig.settle() == BOTH
     assert not rig.marker.exists()
     assert rig.archives() == []
+
+
+def after_the_copy(sig_or_error: str, name: str) -> str:
+    return f" backup: error: ended by {sig_or_error} after the copy; {name} is complete; started mealie inbox again, health not reported"
+
+
+@pytest.mark.parametrize("sig", SIGNALS, ids=[s.name for s in SIGNALS])
+def test_signal_after_the_restart_ends_with_one_line(rig, sig):
+    """The archive is complete and the services run: nothing starts again, and one line replaces the completion line."""
+    rig.block("health")
+    process = rig.start()
+    rig.reached("health")
+
+    signal_group(process, sig)
+    stdout, stderr = process.communicate(timeout=60)
+
+    assert process.returncode == 128 + sig
+    assert stdout == ""
+    [name] = rig.archives()
+    assert stderr.splitlines() == [stderr[:20] + after_the_copy(sig.name.removeprefix("SIG"), name)]
+    assert rig.settle() == BOTH
+    assert not rig.marker.exists()
+    assert rig.calls()[-2:] == ["compose --env-file .env ps -q mealie", "inspect -f {{.State.Health.Status}} cid-mealie"]
+    assert rig.calls().count("compose --env-file .env start mealie inbox") == 1
+
+
+def test_term_to_the_script_alone_after_the_restart_ends_with_one_line(rig):
+    """A wrapper may signal only its child: the shell runs the trap once the health check in the foreground ends."""
+    rig.block("health")
+    process = rig.start()
+    rig.reached("health")
+
+    process.send_signal(signal.SIGTERM)
+    time.sleep(0.3)
+    assert process.poll() is None
+    rig.release("health")
+    stdout, stderr = process.communicate(timeout=60)
+
+    assert process.returncode == 143
+    assert stdout == ""
+    [name] = rig.archives()
+    assert stderr.splitlines() == [stderr[:20] + after_the_copy("TERM", name)]
+    assert rig.settle() == BOTH
+    assert "inspect -f {{.State.Health.Status}} cid-inbox" not in rig.calls()
+
+
+def test_error_after_the_restart_ends_with_one_line(rig):
+    (rig.fake / "fail-ps").touch()
+
+    result = rig.run()
+
+    assert result.returncode == 1
+    assert result.stdout == ""
+    [name] = rig.archives()
+    assert result.stderr.splitlines() == [result.stderr[:20] + after_the_copy("an error (exit status 1)", name)]
+    assert rig.settle() == BOTH
+    assert not rig.marker.exists()
+
+
+def test_unhealthy_service_ends_with_the_completion_line_only(rig):
+    rig.tool("sleep", "#!/bin/sh\nexit 0\n")  # the health check's 24 polls without their 5 s pauses
+    (rig.fake / "unhealthy-inbox").touch()
+
+    result = rig.run()
+
+    assert result.returncode == 1
+    assert result.stderr == ""
+    assert result.stdout.count("\n") == 1
+    assert completion(result.stdout)[4] == "; mealie healthy; inbox unhealthy"
+    assert rig.settle() == BOTH
+    assert not rig.marker.exists()
 
 
 @pytest.mark.parametrize("phase", ["stop", "copy", "start"])

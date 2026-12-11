@@ -12,7 +12,8 @@
 # TERM, HUP and INT end a run through that restart (dash runs an EXIT trap on exit, not on a signal). A run that is
 # killed outright, or cut off by a shutdown (cron does not signal its jobs, and Docker goes away), leaves the
 # marker: --recover stops and starts what it lists after the boot, and otherwise the next backup does. A further
-# signal does not cut the restart short. One run at a time: a lock on $MEALIE_DIR held on file descriptor 8; a
+# signal does not cut the restart short. After the restart, a signal or an error ends the run with one error line
+# instead of the completion line. One run at a time: a lock on $MEALIE_DIR held on file descriptor 8; a
 # wrapper's lock on another descriptor is inherited and kept.
 set -eu
 
@@ -152,18 +153,23 @@ restart() {
     rm -f "$mark"
 }
 
+# Sets reason from why and the exit status $1. A signal can end the run through the exit status of Compose, which
+# handles it, before the shell's trap runs.
+cause() {
+    case "$why:$1" in
+        :129) why=HUP ;;
+        :130) why=INT ;;
+        :143) why=TERM ;;
+    esac
+    reason=${why:-"an error (exit status $1)"}
+}
+
 # Restart even if stop or tar fails or the run is signalled; no SQLite writer may run during the copy.
 on_exit() {
     status=$?
     trap '' TERM HUP INT    # finish the restart even if signalled again; KILL leaves the marker
     rm -f "$archive.partial"
-    # A signal can end the run through the exit status of Compose, which handles it, before the trap above runs.
-    case "$why:$status" in
-        :129) why=HUP ;;
-        :130) why=INT ;;
-        :143) why=TERM ;;
-    esac
-    reason=${why:-"an error (exit status $status)"}
+    cause "$status"
     if [ -z "$ours" ]; then
         error "ended by $reason; nothing was stopped"
     elif restart; then
@@ -193,7 +199,22 @@ else
 fi
 mv "$archive.partial" "$archive"
 restart
-trap - EXIT TERM HUP INT
+
+# Nothing is left to start: from here a signal (the traps above stay) or an error ends the run with one line instead
+# of the completion line. The archive is complete; the next run prunes old ones.
+finished=""
+after_restart() {
+    status=$?
+    trap '' TERM HUP INT
+    [ -z "$finished" ] || return 0
+    cause "$status"
+    if [ -n "$ours" ]; then
+        error "ended by $reason after the copy; $(basename "$archive") is complete; started $ours again, health not reported"
+    else
+        error "ended by $reason after the copy; $(basename "$archive") is complete; nothing was stopped"
+    fi
+}
+trap after_restart EXIT
 
 # Check each restarted service; a deployment without inbox still uses the same script.
 check_health "$ours"
@@ -202,4 +223,5 @@ check_health "$ours"
 ls -1 "$DEST"/mealie-*.tar.gz | sort -r | tail -n +"$((KEEP + 1))" | while read -r old; do rm -f -- "$old"; done
 
 echo "$(date -u +%FT%TZ) backup $(basename "$archive") $(du -k "$archive" | cut -f1) KiB; kept $(ls -1 "$DEST"/mealie-*.tar.gz | wc -l)$health"
+finished=1
 [ "$failed" -eq 0 ]
