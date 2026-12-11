@@ -2,7 +2,7 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.3.2] - 2026-12-11
 
 ### Fixed
 
@@ -112,6 +112,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Extraction can miss or misread ingredient amounts, omit details, or choose inaccurate timestamps. See the
 [end-to-end accuracy findings](docs/FINDINGS.md#accuracy-of-the-published-recipe-data) for known limitations.
 
+[0.3.2]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.3.2
 [0.3.1]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.3.1
 [0.3.0]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.3.0
 [0.2.3]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.2.3
