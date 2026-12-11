@@ -93,7 +93,8 @@ script beside one of them is not held back.
    On the HomeLab, keep the old copy, check the new one against that SHA-256 (`<sha256>` below), and rename it into
    place. Never copy over the file: the shell reads a script while it runs it, and cron may be running it. An
    existing `backup.sh.previous` is never overwritten, so running this again keeps the undo; delete it once you keep
-   the new version. `sha256sum -c` prints `backup.sh.new: OK`; on a mismatch nothing is replaced.
+   the new version. `sha256sum -c` prints `backup.sh.new: OK`; on a mismatch nothing is replaced. Run again after
+   the rename, it prints `backup.sh.new: FAILED open or read`: the new script is already in place.
 
    ```bash
    cd ~/recipe-mealie &&
@@ -103,36 +104,50 @@ script beside one of them is not held back.
    ```
 
 2. **The cron lines.** Save the crontab first, and add only the lines that are missing. The saved copy is also the
-   undo. It is written under a temporary name and renamed once `crontab -l` has worked: if `crontab -l` fails,
+   undo. It is written under a temporary name, renamed once `crontab -l` has worked, and removed if it fails: then
    nothing is changed and no copy is saved. The commands do nothing while an earlier `~/crontab.before-backup`
-   exists, so the undo is never overwritten; delete it once it is no longer needed. A user who has no crontab yet
-   runs `: > ~/crontab.before-backup`, then the same commands without the first two lines.
+   exists, so the undo is never overwritten; delete it once it is no longer needed. The new crontab is written to
+   `~/crontab.with-backup`, a name of this step's own. A user who has no crontab yet runs
+   `: > ~/crontab.before-backup`, then the same commands without the first three lines.
 
    ```bash
-   [ ! -e ~/crontab.before-backup ] && crontab -l > ~/crontab.before-backup.tmp &&
+   [ ! -e ~/crontab.before-backup ] &&
+     { crontab -l > ~/crontab.before-backup.tmp || { rm -f ~/crontab.before-backup.tmp; false; }; } &&
      mv -f ~/crontab.before-backup.tmp ~/crontab.before-backup &&
      { cat ~/crontab.before-backup
        grep -qF 'recipe-mealie/backup.sh >>' ~/crontab.before-backup ||
          echo '17 3 * * * $HOME/recipe-mealie/backup.sh >> $HOME/recipe-mealie-backups/backup.log 2>&1'
        grep -qF 'backup.sh --recover' ~/crontab.before-backup ||
          echo '@reboot $HOME/recipe-mealie/backup.sh --recover >> $HOME/recipe-mealie-backups/backup.log 2>&1'
-     } > ~/crontab.new &&
-     crontab ~/crontab.new && crontab -l | diff ~/crontab.before-backup -   # lists only the added lines
+     } > ~/crontab.with-backup &&
+     crontab ~/crontab.with-backup && crontab -l | diff ~/crontab.before-backup -   # lists only the added lines
    ```
 
-3. **Check.** `~/recipe-mealie/backup.sh --recover; echo $?` prints only `0`. A backup run by hand stops Mealie and
-   the inbox for about 45 s; otherwise check the next nightly line in `backup.log`.
+3. **Check** that `--recover` does nothing. The checksum (the same `<sha256>`) makes sure the new script is in
+   place: a version up to v0.3.0 ignores `--recover` and would run a full backup, with Mealie and the inbox stopped
+   for about 45 s. This prints `backup.sh: OK` and `0`; `backup.sh: FAILED` and `1` mean step 1 is not done, and
+   nothing ran.
+
+   ```bash
+   cd ~/recipe-mealie && echo '<sha256>  backup.sh' | sha256sum -c - && ./backup.sh --recover; echo $?
+   ```
+
+   A backup run by hand stops Mealie and the inbox for about 45 s; otherwise check the next nightly line in
+   `backup.log`.
 
 **Undo**, in the reverse order:
 
-1. With the new script still in place, start what an interrupted backup may have left stopped. This prints
-   `no marker` (after a `recovered` line if it started something):
+1. With the new script still in place (the checksum checks it), start what an interrupted backup may have left
+   stopped. This prints `backup.sh: OK` and `no marker`. If it starts something, Compose's progress lines and a
+   `backup: recovered: started …` line come between them. `backup.sh: FAILED` means the new script is not in place,
+   so there is no marker: go on with step 2.
 
    ```bash
-   ~/recipe-mealie/backup.sh --recover && [ ! -e ~/recipe-mealie-backups/.restart-needed ] && echo no marker
+   cd ~/recipe-mealie && echo '<sha256>  backup.sh' | sha256sum -c - && ./backup.sh --recover &&
+     [ ! -e ~/recipe-mealie-backups/.restart-needed ] && echo no marker
    ```
 
-2. Restore the cron lines: `crontab ~/crontab.before-backup`.
+2. Restore the cron lines: `crontab ~/crontab.before-backup && rm -f ~/crontab.with-backup`.
 3. Restore the script: `cd ~/recipe-mealie && mv -f backup.sh.previous backup.sh`.
 
 Restore the cron lines first because a version up to v0.3.0 ignores `--recover`: at boot it would run a full backup.
