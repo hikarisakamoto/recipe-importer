@@ -447,6 +447,43 @@ owner requests a live review and accepts the ID changes. Hold slug changes that 
 stored links; any batch of writes requires separate approval and a verified backup. No production recipes
 were renamed.
 
+### Category-only updates on Mealie v3.31.0 (recipe-ek1)
+
+2026-12-11, fresh rootless Podman/SQLite with the cached
+`ghcr.io/mealie-recipes/mealie@sha256:97e21ac96e9a8d1ee15aaf558ba3f14998936b9d6f334e40ebb4c6c2127dc12f`,
+published on loopback only. A synthetic recipe owner used a non-admin importer token with `canOrganize`.
+New publication reused a mixed-case equivalent category (`sOuPs AND sTeWs`) by ID and preserved the tags.
+Publishing the same draft twice returned the same link. A second draft created `Desserts` inline.
+The [historical preview](CATEGORY-BACKFILL.md) listed four recipes: one exact review proposal with the
+existing category ID, two preserved, and one unmarked. Its GET scan left the proposal's snapshot unchanged.
+
+Each update fixture had two steps and two ingredients, ingredient and note links from a step, a reference
+to another recipe from an ingredient, and a timestamp link. It also had a cover and step asset, tag, tool,
+private settings, meal-plan entry, share, comment, favourite, and rating. The bulk fixture had a manual
+category before the append. Both routes were called with only the fields below:
+
+| Route | Request body | Result |
+|---|---|---|
+| `PATCH /api/recipes/{uuid}` | `{"recipeCategory":[{"id":"…","name":"…"}]}` | 200; set the category |
+| `POST /api/recipes/bulk-actions/categorize` | `{"recipes":["slug"],"categories":[{"id":"…","name":"…"}]}` | 200; added the category and retained the manual category |
+
+Both operations regenerated two instruction UUIDs, two internal ingredient row IDs, and both instruction
+association row IDs. Read-only SQLite queries verified the internal IDs; every write used the supported API.
+Ingredient/note `referenceId`s and their links, including the referenced recipe UUID, were unchanged.
+After accounting for instruction IDs, only `recipeCategory`, `dateUpdated`, and `updatedAt` differed in
+the full recipe response. API lookups by recipe UUID and slug still agreed. Source and timestamp links,
+settings, tags, tool, comment, `createdAt`, and `dateAdded` remained intact. The meal-plan and share entries
+still pointed to the same UUID and slug; their nested recipe summaries reflected the update. Favourite and
+rating rows were unchanged, as were the SHA-256 hashes of the three cover variants and the step asset.
+Replaying the bulk append kept one association per category and regenerated ingredient row IDs again.
+
+In the pinned source, `services/recipe/recipe_bulk_service.py` (`categorize`) calls the same recipe
+repository update that rebuilds instruction and ingredient rows. It can log and swallow a per-recipe
+error, so HTTP 200 on bulk also needs per-recipe readback to establish success. The generic bulk PATCH uses
+the same rebuild path (see the title-update audit above). This run exercised the category-specific bulk
+endpoint and single PATCH on synthetic, owned recipes. It did not establish safety for other roles,
+all associations or media layouts, other releases, or production data. Historical backfill remains preview-only.
+
 ### Inbox recipe links after a rename (2026-12-05, recipe-ryy.11)
 
 On the same pinned Mealie v3.31.0 digest above, headless Chromium opened the links as full page navigations

@@ -100,11 +100,12 @@ def sqlite_lower(text):
 class FakeMealie:
     """httpx.MockTransport handler with the Mealie v3.31 behaviour the publisher depends on (docs/FINDINGS.md §4)."""
 
-    def __init__(self, *, units=(), foods=(), admin=False, can_organize=True, fail=None, mutate=None, meanwhile=(),
-                 version="v3.31.0"):
+    def __init__(self, *, units=(), foods=(), categories=(), admin=False, can_organize=True, fail=None, mutate=None,
+                 meanwhile=(), version="v3.31.0"):
         self.records = {"units": [dict(item) for item in units], "foods": [dict(item) for item in foods]}
         self.recipes = {}
         self.tags = {}
+        self.categories = {row["slug"]: row for row in categories}
         self.requests = []
         self.asset_files = {}  # (recipe id, file name) -> bytes, stored as uploaded like Mealie's assets
         self.version = version
@@ -134,6 +135,9 @@ class FakeMealie:
                 })
             case "GET", [("units" | "foods") as kind]:
                 return self.lookup(kind, query)
+            case "GET", ["organizers", "categories"]:
+                assert query == {"perPage": ["-1"]}
+                return httpx.Response(200, json={"items": list(self.categories.values()), "total": len(self.categories)})
             case "POST", [("units" | "foods") as kind]:
                 return self.create(kind, json.loads(request.content))
             case "GET", ["recipes"]:
@@ -159,7 +163,8 @@ class FakeMealie:
                     "id": str(uuid.uuid4()), "slug": slug, "name": name, "description": "", "orgURL": None,
                     "recipeServings": 0.0, "prepTimeSeconds": None, "performTimeSeconds": None,
                     "totalTimeSeconds": None, "extras": {}, "recipeIngredient": [], "recipeInstructions": [],
-                    "tags": [], "notes": [], "settings": dict(DEFAULT_SETTINGS), "image": None, "assets": [],
+                    "tags": [], "recipeCategory": [], "notes": [], "settings": dict(DEFAULT_SETTINGS), "image": None,
+                    "assets": [],
                 }
                 return httpx.Response(201, json=slug)
             case "POST", ["recipes", ref, "assets"]:
@@ -247,6 +252,8 @@ class FakeMealie:
                 value = [self.resolve_ingredient(item) for item in value]
             if key == "tags":
                 value = [self.resolve_tag(tag["name"]) for tag in value]
+            if key == "recipeCategory":
+                value = [self.resolve_category(category) for category in value]
             if key == "notes":
                 value = [note | {"referenceId": str(uuid.uuid4())} for note in value]
             if key == "assets":  # like Mealie: files the list no longer names are deleted
@@ -266,6 +273,12 @@ class FakeMealie:
         name, slug = name.strip(), mealie_slug(name.strip())
         existing = next((tag for tag in self.tags.values() if sqlite_lower(tag["name"]) == name.lower()), None)
         return existing or self.tags.setdefault(slug, {"id": str(uuid.uuid4()), "name": name, "slug": slug})
+
+    def resolve_category(self, ref):
+        if "id" in ref:
+            return next(row for row in self.categories.values() if row["id"] == ref["id"])
+        name, slug = ref["name"], mealie_slug(ref["name"])
+        return self.categories.setdefault(slug, {"id": str(uuid.uuid4()), "name": name, "slug": slug})
 
     def resolve_ingredient(self, item):
         def record(kind, ref):
@@ -290,6 +303,38 @@ def run(fake, recipe=None, *, cover=None, step_images=None):
     with TemporaryDirectory() as work_root:
         return publish(recipe or kakuni(), cover=cover, config=config(work_root=Path(work_root)),
                        step_images=step_images, transport=httpx.MockTransport(fake))
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_publish_files_a_validated_legacy_draft_separately_from_tags(existing):
+    catalog = [{"id": str(uuid.uuid4()), "name": "sOuPs AND sTeWs", "slug": "soups-and-stews"}] if existing else []
+    recipe = toast_recipe().model_copy(update={"title": "Tomato Soup"})
+    fake = FakeMealie(categories=catalog)
+    url = run(fake, recipe)
+    stored = fake.recipes["tomato-soup"]
+    assert [row["name"] for row in stored["tags"]] == recipe.tags
+    (category,) = stored["recipeCategory"]
+    assert category["name"] == (catalog[0]["name"] if existing else "Soups & Stews")
+    if existing:
+        assert category["id"] == catalog[0]["id"]
+    fake.requests.clear()
+    assert run(fake, recipe) == url
+    assert all(method == "GET" for method, _ in fake.requests)
+    assert "/api/organizers/categories" not in fake.paths()
+
+
+def test_publish_stops_if_category_was_not_saved():
+    fake = FakeMealie(mutate=lambda stored: stored.update(recipeCategory=[]))
+    with pytest.raises(MealieError, match=r"as sent \(category\)"):
+        run(fake, toast_recipe().model_copy(update={"title": "Tomato Soup"}))
+    assert fake.recipes == {}
+
+
+def test_publish_abstains_without_even_reading_the_catalog():
+    fake = FakeMealie()
+    run(fake, toast_recipe().model_copy(update={"title": "Soup and Salad"}))
+    assert fake.recipes["soup-and-salad"]["recipeCategory"] == []
+    assert "/api/organizers/categories" not in fake.paths()
 
 
 def multipart(request):

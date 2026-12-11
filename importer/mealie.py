@@ -8,7 +8,7 @@ Requests, in order (Mealie v3.31, docs/FINDINGS.md §4):
    used: its ``=`` folds ASCII case only and cannot quote ``"``, and names are unique only exactly, so creating
    "crème" next to "Crème" makes a duplicate instead of a 409. A 409 means a record of exactly that name appeared
    since the list was fetched: the list is fetched again. Creating records needs the Mealie user permission "can
-   organize".
+   organize". For a clearly named dish, fetch the category catalog and reuse a matching category if possible.
 3. Create or resume a recipe with a staging name derived from the exact recipe and cover. PATCH the contents
    and complete private ``settings`` without the source lookup fields.
 4. Upload the cover by staging slug. With step pictures, upload each as a recipe asset by staging slug (the first
@@ -46,6 +46,7 @@ from typing import Any
 
 import httpx
 
+from .categories import CATEGORY_PATH, classify, filing_category
 from .config import Config
 from .recipe import Ingredient, Recipe, section_titles, timestamp_link
 
@@ -319,6 +320,9 @@ class _Publisher:
                 self.resolve("units", unit, UNIT_FIELDS)
             self.resolve("foods", ingredient.name, FOOD_FIELDS)
         payload = recipe_payload(recipe, units=self.records["units"], foods=self.records["foods"])
+        if category := classify(recipe.title):
+            if filing := filing_category(category, self.fetch(CATEGORY_PATH)):
+                payload["recipeCategory"] = [filing]
         completion = {
             "orgURL": payload["orgURL"],
             "extras": payload["extras"] | {PUBLICATION_KEY: publication_key},
@@ -494,7 +498,7 @@ class _Publisher:
         return found
 
     def fetch(self, kind: str) -> list[dict[str, Any]]:
-        """Every unit or food of the group."""
+        """Every record of a group catalog."""
         what = f"list the {kind}"
         items = _object(self.request("GET", f"/api/{kind}", params={"perPage": -1}, what=what), what).get("items")
         if not isinstance(items, list):
@@ -621,6 +625,13 @@ def differences(sent: Mapping[str, Any], stored: Mapping[str, Any], *, title: st
     names = [tag["name"] for tag in sent["tags"]]
     if len(tags) != len(names) or not all(any(_same_tag(name, tag) for tag in tags) for name in names):
         problems.append("tags")
+    if "recipeCategory" in sent:
+        (expected,) = sent["recipeCategory"]
+        categories = stored.get("recipeCategory")
+        if not (isinstance(categories, list) and len(categories) == 1 and isinstance(categories[0], dict)
+                and name_key(str(categories[0].get("name"))) == name_key(expected["name"])
+                and ("id" not in expected or categories[0].get("id") == expected["id"])):
+            problems.append("category")
     return problems
 
 

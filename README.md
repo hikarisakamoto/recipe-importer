@@ -446,6 +446,9 @@ retries leave that directory alone. If publishing fails again, the directory sta
 expires. A `recipe.json` outside the work root is published as it is, with the `cover.png` and `step-<n>.webp`
 files next to it if present, and nothing is removed.
 
+New publications file clearly named dishes under a Mealie category, alongside their tags. See the
+[category policy and read-only review for older imports](docs/CATEGORY-BACKFILL.md).
+
 ## Storage
 
 ```bash

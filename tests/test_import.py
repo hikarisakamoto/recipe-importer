@@ -922,9 +922,13 @@ def fake_mealie(pipeline, config):
 
 
 def test_a_second_import_of_the_same_video_is_skipped_with_the_link(pipeline, fake_mealie, capsys, state_home):
+    result = pipeline.synthesize.return_value
+    pipeline.synthesize.return_value = replace(result, draft=result.draft.model_copy(update={"title": "Tomato Soup"}))
     assert cli.main(["import", INPUT_URL]) == 0
     link = capsys.readouterr().out.strip()
     assert link.startswith("http://mealie.test/g/home/r/")
+    (category,) = fake_mealie.find(link.rsplit("/", 1)[1])["recipeCategory"]
+    assert category["name"] == "Soups & Stews"
     pipeline.reset_mock()
     fake_mealie.requests.clear()
 
