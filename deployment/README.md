@@ -74,18 +74,46 @@ archive, `up -d`.
 `deployment/backup.sh` stops Mealie and the inbox if running, archives `data/` and `inbox/data/` (if present)
 with `compose.yaml` and `.env`, then starts and checks the services it stopped. Stopping both writers gives
 consistent SQLite copies with the existing backup tools and no extra packages. The script keeps the newest
-14 archives and needs no sudo or Mealie token. Install it on the HomeLab:
+14 archives and needs no sudo or Mealie token; it needs `flock` (util-linux). Install it on the HomeLab with two
+cron lines: the nightly backup, and a recovery at boot ([Interrupted backups](#interrupted-backups)). Where the
+03:17 line already exists, add only the `@reboot` line.
 
 ```bash
 cp deployment/backup.sh ~/recipe-mealie/backup.sh && chmod 700 ~/recipe-mealie/backup.sh
 ( crontab -l 2>/dev/null; echo '17 3 * * * $HOME/recipe-mealie/backup.sh >> $HOME/recipe-mealie-backups/backup.log 2>&1' ) | crontab -
+( crontab -l 2>/dev/null; echo '@reboot $HOME/recipe-mealie/backup.sh --recover >> $HOME/recipe-mealie-backups/backup.log 2>&1' ) | crontab -
 ```
 
-Archives go to `~/recipe-mealie-backups/mealie-<UTC time>.tar.gz` (directory 700, files 600), one log line per run in
-`backup.log`. Settings: `MEALIE_DIR`, `MEALIE_BACKUP_DIR`, `MEALIE_BACKUP_KEEP`. The archives contain secrets (API
-tokens in the database and the inbox worker token in `.env`): keep every copy private. On the HomeLab's disk they
-protect against mistakes and bad upgrades. To survive losing that disk, also
-[copy them to an external disk](#copy-to-an-external-disk).
+Archives go to `~/recipe-mealie-backups/mealie-<UTC time>.tar.gz` (directory 700, files 600). A completed run ends
+`backup.log` with one line: `<end> backup mealie-<start>.tar.gz <n> KiB; kept <n>; mealie healthy; inbox healthy`.
+Settings: `MEALIE_DIR`, `MEALIE_BACKUP_DIR`, `MEALIE_BACKUP_KEEP`, and `MEALIE_BACKUP_WAIT` (default 600 s, see
+below). Give both cron lines the same settings. The archives contain secrets (API tokens in the database and the
+inbox worker token in `.env`): keep every copy private. On the HomeLab's disk they protect against mistakes and bad
+upgrades. To survive losing that disk, also [copy them to an external disk](#copy-to-an-external-disk).
+
+### Interrupted backups
+
+The backup starts again only the services it stopped; a service that was already stopped stays stopped.
+
+- **Marker:** before it stops anything, the backup writes the names of those services to
+  `~/recipe-mealie-backups/.restart-needed`. It deletes the marker once they run again.
+- **TERM, HUP or INT** (a hang-up, Ctrl-C, or a stop that signals the job): the run starts the services again and
+  exits with status 143, 129 or 130. Instead of the completion line it logs
+  `backup: error: ended by TERM; started mealie inbox again`.
+- **A kill, or a shutdown during the run:** the services stay stopped and the marker stays. At shutdown, cron does
+  not signal its jobs and Docker goes away, and after the boot Docker's `unless-stopped` does not start a container
+  that was stopped by hand.
+  - **After the boot,** `backup.sh --recover` starts what the marker lists. It waits up to `MEALIE_BACKUP_WAIT` for
+    Docker to answer, then logs `backup: recovered: started …`. If Docker does not answer, or the start fails, it
+    logs an error, exits with status 1 and keeps the marker.
+  - **Without a boot,** the next nightly backup starts them after its copy, and logs that it does.
+  - **To keep such a service stopped,** delete the marker.
+- **One run at a time:** a second run waits up to `MEALIE_BACKUP_WAIT` for the first one, then gives up with exit
+  status 75 without stopping anything. `--recover` does nothing while a backup runs. The lock is held on file
+  descriptor 8 of `~/recipe-mealie`. A wrapper's own lock on another descriptor stays held until the backup ends.
+
+`--recover` prints nothing when there is no marker. To remove the `@reboot` line, first check that there is no
+marker.
 
 ## Copy to an external disk
 

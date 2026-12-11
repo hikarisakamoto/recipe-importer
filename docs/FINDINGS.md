@@ -82,6 +82,22 @@ SQLite databases, populated recipe and job tables, and restored WebP images. Mea
 health check in a disposable container with networking disabled. The Inbox database was checked offline.
 The attached disk protects against internal storage failure; it is in the same HomeLab as the primary copy.
 
+**Interrupted backups (2026-12-11, recipe-m78).** The HomeLab's `/bin/sh` is dash 0.5.12. dash runs no EXIT trap
+when a signal ends a script, so `backup.sh` up to v0.3.0 left Mealie and the Inbox stopped after a TERM. That was
+first confirmed with stand-in services named like the real ones. At shutdown, cron's
+`KillMode=process` sends the job no signal and Docker goes away, so the restart fails. After the boot, Docker's
+`unless-stopped` policy leaves containers that were stopped by hand stopped.
+
+The fix turns TERM, HUP and INT into an exit, and records what it stopped in a marker that `--recover` (`@reboot`)
+or the next backup uses. It also locks out overlapping runs. `tests/test_backup.py` covers 28 cases with a fake
+Docker that finishes a stop after its client dies.
+
+- **The fix:** all 28 cases passed under Ubuntu's dash 0.5.12 and under bash as `sh`.
+- **v0.3.0 under dash:** TERM, HUP or INT during the stop, the copy or the restart ended the run with the signal
+  and left both services stopped.
+- **v0.3.0 under bash:** a TERM, HUP or INT during the stop also left both services stopped. Docker finished the
+  interrupted stop after the restart.
+
 ### Home Import Inbox v0.2.0 (2026-12-03–04, recipe-ryy.8)
 
 **Deployment and live checks (2026-12-03).** The HomeLab backup succeeded and Mealie returned healthy before
