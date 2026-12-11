@@ -89,14 +89,32 @@ first confirmed with stand-in services named like the real ones. At shutdown, cr
 `unless-stopped` policy leaves containers that were stopped by hand stopped.
 
 The fix turns TERM, HUP and INT into an exit, and records what it stopped in a marker that `--recover` (`@reboot`)
-or the next backup uses. It also locks out overlapping runs. `tests/test_backup.py` covers 28 cases with a fake
+or the next backup uses. It also locks out overlapping runs. `tests/test_backup.py` covers 33 cases with a fake
 Docker that finishes a stop after its client dies.
 
-- **The fix:** all 28 cases passed under Ubuntu's dash 0.5.12 and under bash as `sh`.
+- **The fix:** all 33 cases pass under Ubuntu's dash 0.5.12 and under bash as `sh`.
 - **v0.3.0 under dash:** TERM, HUP or INT during the stop, the copy or the restart ended the run with the signal
   and left both services stopped.
 - **v0.3.0 under bash:** a TERM, HUP or INT during the stop also left both services stopped. Docker finished the
   interrupted stop after the restart.
+
+**Independent review with real Docker (2026-12-11).** A reviewer ran the fix in nested Docker 29.10.1 with Compose
+5.8.1 and Ubuntu's dash 0.5.12, and checked the HomeLab's tools read-only. The reviewer reports these results as
+verified:
+
+- **Docker behaviour:**
+  - A `start` during a stop returns 0 and changes nothing; the stop then completes.
+  - The daemon completes a `compose stop` whose client was killed.
+- **Unchanged nights:** a normal night issues the same Docker commands, and writes the same completion line, as
+  v0.3.0.
+- **A service already stopped when the backup begins** stays stopped, and the completion line names only the
+  other one.
+- **A second TERM or INT during the restart left services stopped.** Compose handles TERM and INT even while the
+  shell ignores them. Since that review, the restart runs in a session of its own (`setsid -w`, which passes the
+  exit status on). A fake Compose that handles the signals the same way reproduced the loss, and passes with the
+  change under dash and bash.
+- **Known limit:** if something starts Mealie during the copy, the archive is taken with Mealie running, and
+  nothing reports it.
 
 ### Home Import Inbox v0.2.0 (2026-12-03–04, recipe-ryy.8)
 

@@ -74,18 +74,58 @@ archive, `up -d`.
 `deployment/backup.sh` stops Mealie and the inbox if running, archives `data/` and `inbox/data/` (if present)
 with `compose.yaml` and `.env`, then starts and checks the services it stopped. Stopping both writers gives
 consistent SQLite copies with the existing backup tools and no extra packages. The script keeps the newest
-14 archives and needs no sudo or Mealie token; it needs `flock` (util-linux). Install it on the HomeLab with two
-cron lines: the nightly backup, and a recovery at boot ([Interrupted backups](#interrupted-backups)). Where the
-03:17 line already exists, add only the `@reboot` line.
+14 archives and needs no sudo or Mealie token; it needs `flock` and `setsid` (util-linux).
 
-```bash
-cp deployment/backup.sh ~/recipe-mealie/backup.sh && chmod 700 ~/recipe-mealie/backup.sh
-( crontab -l 2>/dev/null; echo '17 3 * * * $HOME/recipe-mealie/backup.sh >> $HOME/recipe-mealie-backups/backup.log 2>&1' ) | crontab -
-( crontab -l 2>/dev/null; echo '@reboot $HOME/recipe-mealie/backup.sh --recover >> $HOME/recipe-mealie-backups/backup.log 2>&1' ) | crontab -
-```
+Install or update it on the HomeLab from a checkout of the release tag. Install the script first, then the cron
+lines: the nightly backup, and a recovery at boot ([Interrupted backups](#interrupted-backups)). Do not do this
+while the nightly run may be running (03:17 UTC, about a minute). Versions up to v0.3.0 take no lock, so a run of
+the new script beside one of them is not held back.
+
+1. **The script.** Keep the old copy, put the new one beside it and rename it into place. Never copy over the file:
+   the shell reads a script while it runs it, and cron may be running it.
+
+   ```bash
+   cd ~/recipe-mealie
+   [ ! -e backup.sh ] || cp -p backup.sh backup.sh.previous
+   cp <checkout>/deployment/backup.sh backup.sh.new && chmod 700 backup.sh.new && mv -f backup.sh.new backup.sh
+   ```
+
+2. **The cron lines.** Save the crontab first, and add only the lines that are missing. The saved copy is also the
+   undo. If `crontab -l` fails, nothing is changed. The commands do nothing while an earlier
+   `~/crontab.before-backup` exists, so the undo is never overwritten; delete it once it is no longer needed. A user
+   who has no crontab yet runs `: > ~/crontab.before-backup`, then the same commands without the first line.
+
+   ```bash
+   [ ! -e ~/crontab.before-backup ] && crontab -l > ~/crontab.before-backup &&
+     { cat ~/crontab.before-backup
+       grep -qF 'recipe-mealie/backup.sh >>' ~/crontab.before-backup ||
+         echo '17 3 * * * $HOME/recipe-mealie/backup.sh >> $HOME/recipe-mealie-backups/backup.log 2>&1'
+       grep -qF 'backup.sh --recover' ~/crontab.before-backup ||
+         echo '@reboot $HOME/recipe-mealie/backup.sh --recover >> $HOME/recipe-mealie-backups/backup.log 2>&1'
+     } > ~/crontab.new &&
+     crontab ~/crontab.new && crontab -l | diff ~/crontab.before-backup -   # lists only the added lines
+   ```
+
+3. **Check.** `~/recipe-mealie/backup.sh --recover; echo $?` prints only `0`. A backup run by hand stops Mealie and
+   the inbox for about 45 s; otherwise check the next nightly line in `backup.log`.
+
+**Undo**, in the reverse order:
+
+1. Make sure there is no marker (`~/recipe-mealie-backups/.restart-needed`).
+2. Restore the cron lines: `crontab ~/crontab.before-backup`.
+3. Restore the script: `cd ~/recipe-mealie && mv -f backup.sh.previous backup.sh`.
+
+Restore the cron lines first because a version up to v0.3.0 ignores `--recover`: at boot it would run a full backup.
 
 Archives go to `~/recipe-mealie-backups/mealie-<UTC time>.tar.gz` (directory 700, files 600). A completed run ends
 `backup.log` with one line: `<end> backup mealie-<start>.tar.gz <n> KiB; kept <n>; mealie healthy; inbox healthy`.
+The line names only the services the run started again.
+
+- **The inbox already stopped when the backup began:** the line ends `kept <n>; mealie healthy`.
+- **Neither service running:** the line ends `kept <n>`.
+
+Tools that read this line must allow for that.
+
 Settings: `MEALIE_DIR`, `MEALIE_BACKUP_DIR`, `MEALIE_BACKUP_KEEP`, and `MEALIE_BACKUP_WAIT` (default 600 s, see
 below). Give both cron lines the same settings. The archives contain secrets (API tokens in the database and the
 inbox worker token in `.env`): keep every copy private. On the HomeLab's disk they protect against mistakes and bad
@@ -98,14 +138,14 @@ The backup starts again only the services it stopped; a service that was already
 - **Marker:** before it stops anything, the backup writes the names of those services to
   `~/recipe-mealie-backups/.restart-needed`. It deletes the marker once they run again.
 - **TERM, HUP or INT** (a hang-up, Ctrl-C, or a stop that signals the job): the run starts the services again and
-  exits with status 143, 129 or 130. Instead of the completion line it logs
-  `backup: error: ended by TERM; started mealie inbox again`.
+  exits with status 143, 129 or 130. A further signal does not cut that restart short. Instead of the completion
+  line it logs `backup: error: ended by TERM; started mealie inbox again`.
 - **A kill, or a shutdown during the run:** the services stay stopped and the marker stays. At shutdown, cron does
   not signal its jobs and Docker goes away, and after the boot Docker's `unless-stopped` does not start a container
   that was stopped by hand.
-  - **After the boot,** `backup.sh --recover` starts what the marker lists. It waits up to `MEALIE_BACKUP_WAIT` for
-    Docker to answer, then logs `backup: recovered: started …`. If Docker does not answer, or the start fails, it
-    logs an error, exits with status 1 and keeps the marker.
+  - **After the boot,** `backup.sh --recover` starts what the marker lists. It waits up to `MEALIE_BACKUP_WAIT`
+    (and up to about 12 s more for its last check) for Docker to answer, then logs `backup: recovered: started …`.
+    If Docker does not answer, or the start fails, it logs an error, exits with status 1 and keeps the marker.
   - **Without a boot,** the next nightly backup starts them after its copy, and logs that it does.
   - **To keep such a service stopped,** delete the marker.
 - **One run at a time:** a second run waits up to `MEALIE_BACKUP_WAIT` for the first one, then gives up with exit

@@ -7,6 +7,8 @@ name the shell that ran.
 The fake keeps each service's state in a file. Like the daemon, it finishes a stop by itself after a delay, also when
 the `docker compose stop` that asked for it is killed, and `start` does nothing to a container that is still
 stopping. One-shot pauses (`block`) hold the run in the stop, the copy or the restart until the test signals it.
+While paused in `docker compose`, the fake acts like Compose: it handles TERM and INT even when its caller ignores
+them, and exits with 128 + the signal number.
 """
 
 import fcntl
@@ -78,13 +80,19 @@ case $command in
                     </dev/null >/dev/null 2>&1 8<&- 9<&- &
             fi
         done
-        block stop
+        block stop compose
+        if [ -e "$F/exit-stop" ]; then
+            # One-shot: Compose got a signal on its own and exits with 128 + its number.
+            code=$(cat "$F/exit-stop")
+            rm -f "$F/exit-stop"
+            exit "$code"
+        fi
         for s do
             until [ "$(state "$s")" = stopped ]; do sleep 0.02; done
         done
         ;;
     start)
-        block start
+        block start compose
         for s do
             # Docker leaves a container that is still stopping alone: it is running.
             [ "$(state "$s")" != stopped ] || put "$s" running
@@ -97,13 +105,12 @@ esac
 FAKE_LIB = r"""
 state() { cat "$F/state/$1"; }
 put() { echo "$2" >"$F/state/$1.$$" && mv -f "$F/state/$1.$$" "$F/state/$1"; }
-# One-shot pause at phase $1 until the test creates go-$1 (or a signal ends it).
+# One-shot pause at phase $1 until the test creates go-$1 (or a signal ends it); $2 is the waiter's mode.
 block() {
     if [ -e "$F/block-$1" ]; then
         rm -f "$F/block-$1"
         : >"$F/at-$1"
-        i=0
-        while [ ! -e "$F/go-$1" ] && [ "$i" -lt 1500 ]; do sleep 0.02; i=$((i + 1)); done
+        "$FAKE_PYTHON" -I "$F/wait.py" "$F/go-$1" "$2" || exit
     fi
 }
 """
@@ -117,12 +124,25 @@ for s in mealie inbox; do
     [ "$(state "$s")" = stopped ] || echo "$s $(state "$s")" >>"$F/violations"
 done
 "{tar}" "$@" || exit
-block copy
+block copy plain
 [ ! -e "$F/fail-tar" ] || exit 2
 """
 
+WAITER = r"""
+# Waits up to 30 s for the file argv[1]. Mode "compose": like Compose, handles TERM and INT even if they were ignored,
+# and exits with 128 + the signal number. Mode "plain": keeps the signal dispositions it inherited, like tar.
+import os, signal, sys, time
+
+if sys.argv[2] == "compose":
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda received, frame: os._exit(128 + received))
+deadline = time.monotonic() + 30
+while not os.path.exists(sys.argv[1]) and time.monotonic() < deadline:
+    time.sleep(0.02)
+"""
+
 WRAPPER = r"""#!/bin/sh
-# A wrapper like hold-wakes: holds its own lock on descriptor 9 and runs the backup in the foreground.
+# A wrapper: holds its own lock on descriptor 9 and runs the backup in the foreground.
 exec 9>>"$1"
 flock 9
 shift
@@ -156,6 +176,7 @@ class Rig:
         (self.dir / "compose.yaml").write_text("services: {}\n")
         (self.dir / ".env").write_text("SYNTHETIC=1\n")
         (self.fake / "lib.sh").write_text(FAKE_LIB)
+        (self.fake / "wait.py").write_text(WAITER)
         (self.fake / "calls").touch()
         self.tool("docker", FAKE_DOCKER)
         self.tool("tar", FAKE_TAR.replace("{tar}", shutil.which("tar")))
@@ -165,6 +186,7 @@ class Rig:
             "HOME": str(base),
             "FAKE_DOCKER": str(self.fake),
             "FAKE_STOP_DELAY": "0.5",
+            "FAKE_PYTHON": sys.executable,
         }
 
     def tool(self, name: str, body: str) -> Path:
@@ -294,17 +316,46 @@ def test_signal_to_the_job_starts_what_it_stopped(rig, sig, phase):
     rig.reached(phase)
 
     os.killpg(process.pid, sig)
+    if phase == "start":
+        # The restart runs in a session of its own: the signal does not reach it, and the run waits for it.
+        time.sleep(0.3)
+        assert process.poll() is None
+        rig.release("start")
     _, stderr = process.communicate(timeout=60)
 
-    assert process.returncode == 128 + sig
-    assert f"ended by {sig.name.removeprefix('SIG')}; started mealie inbox again" in stderr
     # After the stop, Docker would finish an interrupted stop after the start: the restart waits for it.
     assert rig.settle() == BOTH
     assert not rig.marker.exists()
+    assert process.returncode == 128 + sig
+    assert f"ended by {sig.name.removeprefix('SIG')}; started mealie inbox again" in stderr
     archives = rig.archives()
     assert not any(name.endswith(".partial") for name in archives)
     assert len(archives) == (1 if phase == "start" else 0)  # published just before the restart
     assert rig.violations() == ""
+
+
+SECOND = [signal.SIGTERM, signal.SIGINT]
+
+
+@pytest.mark.parametrize("second", SECOND, ids=[s.name for s in SECOND])
+def test_a_second_signal_does_not_cut_the_restart_short(rig, second):
+    """Compose handles TERM and INT although the shell ignores them while it restarts the services."""
+    rig.block("copy")
+    rig.block("start")
+    process = rig.start()
+    rig.reached("copy")
+    os.killpg(process.pid, signal.SIGTERM)
+    rig.reached("start")  # the restart after the first signal
+
+    os.killpg(process.pid, second)
+    time.sleep(0.3)
+    rig.release("start")
+    _, stderr = process.communicate(timeout=60)
+
+    assert rig.settle() == BOTH
+    assert not rig.marker.exists()
+    assert process.returncode == 143
+    assert "ended by TERM; started mealie inbox again" in stderr
 
 
 def test_term_to_the_script_alone_ends_after_the_copy_and_restarts(rig):
@@ -319,11 +370,23 @@ def test_term_to_the_script_alone_ends_after_the_copy_and_restarts(rig):
     rig.release("copy")
     _, stderr = process.communicate(timeout=60)
 
-    assert process.returncode == 143
-    assert "ended by TERM; started mealie inbox again" in stderr
     assert rig.settle() == BOTH
     assert not rig.marker.exists()
+    assert process.returncode == 143
+    assert "ended by TERM; started mealie inbox again" in stderr
     assert rig.archives() == []
+
+
+@pytest.mark.parametrize("code, name", [(130, "INT"), (143, "TERM"), (129, "HUP")])
+def test_compose_ended_by_a_signal_is_logged_as_that_signal(rig, code, name):
+    (rig.fake / "exit-stop").write_text(str(code))
+
+    result = rig.run()
+
+    assert rig.settle() == BOTH
+    assert not rig.marker.exists()
+    assert result.returncode == code
+    assert f"ended by {name}; started mealie inbox again" in result.stderr
 
 
 def test_failed_copy_restarts_and_reports(rig):
@@ -348,7 +411,12 @@ def test_kill_leaves_the_marker_for_recover(rig, phase):
     os.killpg(process.pid, signal.SIGKILL)
     process.wait(timeout=60)
 
-    assert rig.settle() == STOPPED
+    if phase == "start":
+        # The start runs in a session of its own and completes; the marker stays.
+        rig.release("start")
+        wait_for(lambda: rig.states() == BOTH)
+    else:
+        assert rig.settle() == STOPPED
     assert rig.marker.read_text() == "mealie\ninbox\n"
     assert rig.marker.stat().st_mode & 0o777 == 0o600
 
@@ -533,7 +601,7 @@ def test_service_stopped_before_an_interrupted_backup_stays_stopped(rig):
 
 
 def test_keeps_a_wrapper_lock_when_the_wrapper_is_killed(rig):
-    """hold-wakes holds its lock on descriptor 9; the backup inherits it and must keep it open until it ends."""
+    """A wrapper holds its lock on descriptor 9; the backup inherits it and must keep it open until it ends."""
     wrapper = rig.tool("wrapper", WRAPPER)
     lock_file = rig.fake / "wrapper.lock"
     log = rig.fake / "backup.log"

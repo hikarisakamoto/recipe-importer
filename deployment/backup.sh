@@ -11,8 +11,9 @@
 # it lists those services in the marker $MEALIE_BACKUP_DIR/.restart-needed, which it removes once they run again.
 # TERM, HUP and INT end a run through that restart (dash runs an EXIT trap on exit, not on a signal). A run that is
 # killed outright, or cut off by a shutdown (cron does not signal its jobs, and Docker goes away), leaves the
-# marker: --recover starts what it lists after the boot, and otherwise the next backup does. One run at a time:
-# a lock on $MEALIE_DIR held on file descriptor 8; a wrapper's lock on another descriptor is inherited and kept.
+# marker: --recover starts what it lists after the boot, and otherwise the next backup does. A further signal does
+# not cut the restart short. One run at a time: a lock on $MEALIE_DIR held on file descriptor 8; a wrapper's lock
+# on another descriptor is inherited and kept.
 set -eu
 
 DIR="${MEALIE_DIR:-$HOME/recipe-mealie}"
@@ -50,7 +51,7 @@ marked() {
     echo "${picked# }"
 }
 
-# Docker answers within $WAIT seconds (at boot it may start after cron).
+# Docker answers within $WAIT seconds (at boot it may start after cron); the last probe can add about 12 s.
 docker_up() {
     end=$(($(date +%s) + WAIT))
     until timeout 10 docker version >/dev/null 2>&1; do
@@ -131,15 +132,18 @@ ours=${ours# }
 [ -z "$left" ] || log "an earlier backup left $left stopped; this run starts them again after the copy"
 
 # Start $ours again. After a signal or error, first finish a stop that was interrupted: Docker would otherwise
-# complete it after the start. The marker goes only once both worked.
+# complete it after the start. Both run in a session of their own (setsid -w passes their exit status on), because
+# Compose handles TERM and INT even while the shell ignores them: a second signal to the job would cut them short.
+# They do not get the lock's descriptor, so if this run is killed they finish alone and the lock is free at once.
+# The marker goes only once both worked.
 stopping=""
 restart() {
     ok=1
     if [ -n "$stopping" ]; then
-        docker compose --env-file .env stop $stopping >/dev/null || ok=""
+        setsid -w docker compose --env-file .env stop $stopping >/dev/null 8<&- || ok=""
     fi
     if [ -n "$ours" ]; then
-        docker compose --env-file .env start $ours >/dev/null || ok=""
+        setsid -w docker compose --env-file .env start $ours >/dev/null 8<&- || ok=""
     fi
     [ -n "$ok" ] || return 1
     rm -f "$mark"
@@ -150,6 +154,12 @@ on_exit() {
     status=$?
     trap '' TERM HUP INT    # finish the restart even if signalled again; KILL leaves the marker
     rm -f "$archive.partial"
+    # A signal can end the run through the exit status of Compose, which handles it, before the trap above runs.
+    case "$why:$status" in
+        :129) why=HUP ;;
+        :130) why=INT ;;
+        :143) why=TERM ;;
+    esac
     reason=${why:-"an error (exit status $status)"}
     if [ -z "$ours" ]; then
         error "ended by $reason; nothing was stopped"

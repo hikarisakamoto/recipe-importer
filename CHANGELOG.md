@@ -9,8 +9,8 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The nightly backup no longer leaves Mealie and the Inbox stopped when TERM, HUP or INT ends it (Debian and
   Ubuntu's `sh` skips the cleanup on a signal). After a kill, or a shutdown during the backup, a new
   `backup.sh --recover` cron line starts them at boot. Otherwise the next backup starts them. Runs no longer
-  overlap. Add the `@reboot` line from [deployment/README.md](deployment/README.md#interrupted-backups) when
-  updating the script.
+  overlap. Update with the steps in [deployment/README.md](deployment/README.md#nightly-backups): the script
+  first, then the `@reboot` line.
 
 ## [0.3.0] - 2026-12-11
 
