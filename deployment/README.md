@@ -5,16 +5,22 @@ Decisions and measurements: [docs/FINDINGS.md](../docs/FINDINGS.md) §2 and §4.
 
 ## Deploy
 
-On the HomeLab host, as a user in the `docker` group (no sudo needed). `config --quiet` validates the files; repeat
-the last command until it prints `healthy`:
+On the HomeLab host, as a user in the `docker` group (no sudo needed), create the data directory:
 
 ```bash
 mkdir -p ~/recipe-mealie/data
-# copy deployment/compose.yaml to ~/recipe-mealie/compose.yaml
-# copy deployment/.env.example to ~/recipe-mealie/.env (chmod 600) for a new deployment; set:
-#   MEALIE_BIND_ADDR=<homelab-ip>    the LAN address (give the host a DHCP reservation first)
-#   MEALIE_BASE_URL=http://<homelab-ip>:9925
-#   MEALIE_PUID / MEALIE_PGID       from `id -u` / `id -g`
+```
+
+Copy `deployment/compose.yaml` to `~/recipe-mealie/compose.yaml`. For a new deployment, copy
+`deployment/.env.example` to `~/recipe-mealie/.env` (`chmod 600`) and set:
+
+- `MEALIE_BIND_ADDR=<homelab-ip>`: the LAN address (give the host a DHCP reservation first)
+- `MEALIE_BASE_URL=http://<homelab-ip>:9925`
+- `MEALIE_PUID` / `MEALIE_PGID`: from `id -u` / `id -g`
+
+`config --quiet` validates the files; repeat the last command until it prints `healthy`:
+
+```bash
 cd ~/recipe-mealie
 docker compose --env-file .env config --quiet
 docker compose --env-file .env pull mealie
@@ -56,14 +62,20 @@ read each release's notes before upgrading. Upgrade promptly when a release fixe
 
 ## Upgrade with a backup
 
-Copy SQLite with Mealie stopped. After the start, migrations can take a minute: repeat `docker inspect` until it
-prints `healthy`; `curl` then shows the new version.
+Copy SQLite with Mealie stopped:
 
 ```bash
 cd ~/recipe-mealie
 docker compose --env-file .env stop mealie
 tar -czf ~/recipe-mealie-backup-$(date +%Y%m%d).tar.gz data compose.yaml
-# bump the image tag in deployment/compose.yaml in the repository (reviewed change), copy it to ~/recipe-mealie
+```
+
+Bump the image tag in `deployment/compose.yaml` in the repository (a reviewed change) and copy the file to
+`~/recipe-mealie`. After the start, migrations can take a minute: repeat `docker inspect` until it prints `healthy`;
+`curl` then shows the new version.
+
+```bash
+cd ~/recipe-mealie
 docker compose --env-file .env pull mealie
 docker compose --env-file .env up -d mealie
 docker inspect -f '{{.State.Health.Status}}' recipe-mealie
@@ -362,7 +374,13 @@ cd ~/recipe-mealie
 docker compose --env-file .env stop inbox
 mv inbox/data inbox/data.before-restore
 tar -xzf ~/recipe-mealie-backups/mealie-'<UTC timestamp>'.tar.gz inbox/data
-# Restore the previous release's four source files and corresponding inbox Compose/.env settings.
+```
+
+Restore the previous release's four source files and the matching inbox Compose and `.env` settings, then start the
+inbox:
+
+```bash
+cd ~/recipe-mealie
 docker compose --env-file .env up -d inbox
 ```
 

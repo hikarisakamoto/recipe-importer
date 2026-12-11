@@ -104,12 +104,13 @@ manual subtitles. The commands below use Arch-based Linux with an AMD GPU and Vu
    If the shell does not find `recipe`, run `uv tool update-shell` or `pipx ensurepath`, depending on which tool
    you used, then open a new terminal.
 
-   To install from a source checkout instead:
+   To install from a source checkout instead (`uv tool install -e .` puts `recipe` on PATH, in `~/.local/bin`;
+   `-e` keeps it pointing at this checkout):
 
    ```bash
    git clone https://github.com/hikarisakamoto/recipe-importer.git ~/recipe-importer
    cd ~/recipe-importer
-   uv tool install -e .     # puts `recipe` on PATH (~/.local/bin); -e keeps it pointing at this checkout
+   uv tool install -e .
    recipe --version
    ```
 
@@ -135,12 +136,12 @@ is needed to create missing units and foods; leave management and invitation per
 for that user and set `RECIPE_MEALIE_TOKEN`.
 
 Download the raw [importer.env.example](importer.env.example) if you installed from a release wheel. From the
-directory containing the template, run:
+directory containing the template, run the following, then edit the file:
 
 ```bash
 mkdir -p ~/.config/recipe
 cp importer.env.example ~/.config/recipe/importer.env
-chmod 600 ~/.config/recipe/importer.env   # then edit it
+chmod 600 ~/.config/recipe/importer.env
 ```
 
 | Variable | Default | Meaning |
@@ -235,14 +236,21 @@ home LAN only; the inbox has no login, and Mealie serves recipe images without a
   also in any systemd
   override for the service. The importer needs no inbound firewall rule.
 
-Check (the Local Address column of `ss` must show exactly the address given):
+Check (the Local Address column of `ss` must show exactly the address given). On the HomeLab, `ss` lists
+`<homelab-ip>:9925`, and `<homelab-ip>:9926` if you use the inbox (the second line), never `0.0.0.0`, `*` or `[::]`:
 
 ```bash
-ss -ltn 'sport = :9925'                       # on the HomeLab: <homelab-ip>:9925, never 0.0.0.0, * or [::]
-ss -ltn 'sport = :9926'                       # if using the inbox: <homelab-ip>:9926 only
-ss -ltn 'sport = :11434'                      # on the main computer: 127.0.0.1:11434, never 0.0.0.0, * or [::]
-curl -s http://<homelab-ip>:9925/api/app/about   # on the main computer: Mealie's version, "allowSignup":false
-recipe doctor                                 # on the main computer: everything an import needs
+ss -ltn 'sport = :9925'
+ss -ltn 'sport = :9926'
+```
+
+On the main computer, `ss` lists `127.0.0.1:11434` only (never `0.0.0.0`, `*` or `[::]`), `curl` shows Mealie's
+version and `"allowSignup":false`, and `recipe doctor` checks everything an import needs:
+
+```bash
+ss -ltn 'sport = :11434'
+curl -s http://<homelab-ip>:9925/api/app/about
+recipe doctor
 ```
 
 On the router, check that no port forwarding rule exists for either machine.
@@ -253,13 +261,14 @@ A new router, another subnet, or a new address for the HomeLab:
 
 1. On the router: a DHCP reservation for the HomeLab's address, and no port forwarding.
 2. On the HomeLab, set the address in `~/recipe-mealie/.env` (`MEALIE_BIND_ADDR=<homelab-ip>`,
-   `MEALIE_BASE_URL=http://<homelab-ip>:9925`) and recreate the container with the new binding:
+   `MEALIE_BASE_URL=http://<homelab-ip>:9925`) and recreate the container with the new binding. Repeat
+   `docker inspect` until it prints `healthy`; `ss` then lists `<homelab-ip>:9925` only:
 
    ```bash
    cd ~/recipe-mealie
    docker compose --env-file .env up -d mealie
-   docker inspect -f '{{.State.Health.Status}}' recipe-mealie   # wait for "healthy"
-   ss -ltn 'sport = :9925'                                      # <homelab-ip>:9925 only
+   docker inspect -f '{{.State.Health.Status}}' recipe-mealie
+   ss -ltn 'sport = :9925'
    ```
 
 3. If using the inbox, update `INBOX_ALLOWED_HOSTS` in the HomeLab `.env` and run `docker compose up -d inbox`.
@@ -326,15 +335,17 @@ new links from `MEALIE_BASE_URL`.
 
 ## Import a recipe
 
-For `recipe import`, Ollama must already be running with the configured model ([Install](#install)).
+For `recipe import`, Ollama must already be running with the configured model ([Install](#install)). `--force`
+imports even if Mealie already has the recipe. `--file` reads one URL per line and skips blank lines and lines
+starting with `#`. `recipe inbox` runs the optional home inbox worker once and imports the jobs that are due.
 
 ```bash
 recipe import 'https://www.youtube.com/watch?v=VIDEO_ID'
 recipe import 'https://www.youtube.com/watch?v=VIDEO_ID' --keep-artifacts
-recipe import 'https://www.youtube.com/watch?v=VIDEO_ID' --force   # even if Mealie already has it
+recipe import 'https://www.youtube.com/watch?v=VIDEO_ID' --force
 recipe import 'https://youtu.be/VIDEO_ID_1' 'https://youtu.be/VIDEO_ID_2'
-recipe import --file urls.txt     # one URL per line; blank lines and lines starting with # are skipped
-recipe inbox                      # run the optional home inbox worker once and import due jobs
+recipe import --file urls.txt
+recipe inbox
 ```
 
 If Mealie already has a recipe from the video (same canonical YouTube URL as its source), the import is skipped
@@ -468,12 +479,14 @@ if Mealie cannot be read, the command still shows them, reports the Mealie error
 
 ## Clean up retained files
 
-Retained import directories, and those left by a crash or a restart, stay in the work root until you remove them:
+Retained import directories, and those left by a crash or a restart, stay in the work root until you remove them.
+`--dry-run` lists what would be removed; `recipe cleanup` removes directories older than `RECIPE_RETENTION_DAYS`;
+with `RECIPE_RETENTION_DAYS=0` it removes every directory no import is using:
 
 ```bash
-recipe cleanup --dry-run                # list what would be removed
-recipe cleanup                          # remove directories older than RECIPE_RETENTION_DAYS
-RECIPE_RETENTION_DAYS=0 recipe cleanup  # remove every directory no import is using
+recipe cleanup --dry-run
+recipe cleanup
+RECIPE_RETENTION_DAYS=0 recipe cleanup
 ```
 
 Age counts from the creation time in the directory name (`import-<UTC time>-<video id>-<random>`). The command
@@ -503,9 +516,12 @@ Contribute via pull requests to the public `recipe-importer` repository. Follow 
 run the tests before submitting. Private Beads access is optional for code contributions; maintainers can follow
 [ADR 0008](docs/decisions/0008-public-code-repository.md#configure-beads-locally) to set it up in a new clone.
 
+`uv run pytest` runs the test suite (it creates `.venv` from `uv.lock` on first run); `uv run recipe --help` runs
+the CLI from the checkout without installing it:
+
 ```bash
-uv run pytest     # test suite (creates .venv from uv.lock on first run)
-uv run recipe --help   # run the CLI from the checkout without installing it
+uv run pytest
+uv run recipe --help
 ```
 
 Dependencies are declared in `pyproject.toml` and pinned in `uv.lock` (both committed).
