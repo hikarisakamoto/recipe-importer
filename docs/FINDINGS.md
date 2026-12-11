@@ -150,7 +150,9 @@ handlers, so a TERM, HUP or INT during the health check (up to about 4 minutes w
 line in `backup.log`. The archive was complete and the services were running, but readers of the log's last line
 saw no result. Since v0.3.2 the run logs one error line naming the archive instead. Four cases cover it (each signal
 to the job, TERM to the script alone, an error), plus an unhealthy service that still ends with only the completion
-line; 41 cases pass under bash as `sh`. They have not run under dash: no dash binary is installed here.
+line. All 41 cases pass under bash as `sh` and under dash 0.5.12 (Alpine's, in a throwaway container). Under
+dash a `Terminated` or `Hangup` line from the shell, for the health check the signal killed, comes just before the
+error line, which stays the last line.
 
 ### Home Import Inbox v0.2.0 (2026-12-03–04, recipe-ryy.8)
 

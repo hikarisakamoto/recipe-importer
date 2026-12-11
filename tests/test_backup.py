@@ -435,7 +435,9 @@ def test_signal_after_the_restart_ends_with_one_line(rig, sig):
     assert process.returncode == 128 + sig
     assert stdout == ""
     [name] = rig.archives()
-    assert stderr.splitlines() == [stderr[:20] + after_the_copy(sig.name.removeprefix("SIG"), name)]
+    *before, last = stderr.splitlines()
+    assert last == last[:20] + after_the_copy(sig.name.removeprefix("SIG"), name)
+    assert before in ([], ["Terminated"], ["Hangup"])  # dash reports the health check the signal killed
     assert rig.settle() == BOTH
     assert not rig.marker.exists()
     assert rig.calls()[-2:] == ["compose --env-file .env ps -q mealie", "inspect -f {{.State.Health.Status}} cid-mealie"]
