@@ -11,9 +11,9 @@
 # it lists those services in the marker $MEALIE_BACKUP_DIR/.restart-needed, which it removes once they run again.
 # TERM, HUP and INT end a run through that restart (dash runs an EXIT trap on exit, not on a signal). A run that is
 # killed outright, or cut off by a shutdown (cron does not signal its jobs, and Docker goes away), leaves the
-# marker: --recover starts what it lists after the boot, and otherwise the next backup does. A further signal does
-# not cut the restart short. One run at a time: a lock on $MEALIE_DIR held on file descriptor 8; a wrapper's lock
-# on another descriptor is inherited and kept.
+# marker: --recover stops and starts what it lists after the boot, and otherwise the next backup does. A further
+# signal does not cut the restart short. One run at a time: a lock on $MEALIE_DIR held on file descriptor 8; a
+# wrapper's lock on another descriptor is inherited and kept.
 set -eu
 
 DIR="${MEALIE_DIR:-$HOME/recipe-mealie}"
@@ -92,7 +92,10 @@ if [ "${1:-}" = --recover ]; then
         error "--recover: Docker did not answer within $WAIT s; $ours stay stopped until the next --recover or backup"
         exit 1
     fi
-    if ! docker compose --env-file .env start $ours >/dev/null; then
+    # Stop first, as restart() does: Docker may still be finishing a stop that a killed run asked for, and start would
+    # leave such a container alone. A listed service that runs (its restart was cut off after the start) restarts.
+    if ! docker compose --env-file .env stop $ours >/dev/null || ! docker compose --env-file .env start $ours >/dev/null
+    then
         error "--recover: could not start $ours; $mark keeps them for the next --recover or backup"
         exit 1
     fi

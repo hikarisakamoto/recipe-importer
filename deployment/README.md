@@ -76,27 +76,41 @@ with `compose.yaml` and `.env`, then starts and checks the services it stopped. 
 consistent SQLite copies with the existing backup tools and no extra packages. The script keeps the newest
 14 archives and needs no sudo or Mealie token; it needs `flock` and `setsid` (util-linux).
 
-Install or update it on the HomeLab from a checkout of the release tag. Install the script first, then the cron
-lines: the nightly backup, and a recovery at boot ([Interrupted backups](#interrupted-backups)). Do not do this
-while the nightly run may be running (03:17 UTC, about a minute). Versions up to v0.3.0 take no lock, so a run of
-the new script beside one of them is not held back.
+Install or update it on the HomeLab from the release tag. Install the script first, then the cron lines: the
+nightly backup, and a recovery at boot ([Interrupted backups](#interrupted-backups)). Do not do this while the
+nightly run may be running (03:17 UTC, about a minute). Versions up to v0.3.0 take no lock, so a run of the new
+script beside one of them is not held back.
 
-1. **The script.** Keep the old copy, put the new one beside it and rename it into place. Never copy over the file:
-   the shell reads a script while it runs it, and cron may be running it.
+1. **The script.** On the workstation, take the file from the release tag `<tag>` in a checkout that has it, note
+   its SHA-256, and copy it to the HomeLab beside the running script. It comes from your own checkout, so the
+   HomeLab needs no access to GitHub.
 
    ```bash
-   cd ~/recipe-mealie
-   [ ! -e backup.sh ] || cp -p backup.sh backup.sh.previous
-   cp <checkout>/deployment/backup.sh backup.sh.new && chmod 700 backup.sh.new && mv -f backup.sh.new backup.sh
+   git -C <checkout> show <tag>:deployment/backup.sh > /tmp/backup.sh.new && sha256sum /tmp/backup.sh.new
+   scp /tmp/backup.sh.new <user>@<homelab-ip>:recipe-mealie/backup.sh.new
+   ```
+
+   On the HomeLab, keep the old copy, check the new one against that SHA-256 (`<sha256>` below), and rename it into
+   place. Never copy over the file: the shell reads a script while it runs it, and cron may be running it. An
+   existing `backup.sh.previous` is never overwritten, so running this again keeps the undo; delete it once you keep
+   the new version. `sha256sum -c` prints `backup.sh.new: OK`; on a mismatch nothing is replaced.
+
+   ```bash
+   cd ~/recipe-mealie &&
+     { [ -e backup.sh.previous ] || [ ! -e backup.sh ] || cp -p backup.sh backup.sh.previous; } &&
+     echo '<sha256>  backup.sh.new' | sha256sum -c - &&
+     chmod 700 backup.sh.new && mv -f backup.sh.new backup.sh
    ```
 
 2. **The cron lines.** Save the crontab first, and add only the lines that are missing. The saved copy is also the
-   undo. If `crontab -l` fails, nothing is changed. The commands do nothing while an earlier
-   `~/crontab.before-backup` exists, so the undo is never overwritten; delete it once it is no longer needed. A user
-   who has no crontab yet runs `: > ~/crontab.before-backup`, then the same commands without the first line.
+   undo. It is written under a temporary name and renamed once `crontab -l` has worked: if `crontab -l` fails,
+   nothing is changed and no copy is saved. The commands do nothing while an earlier `~/crontab.before-backup`
+   exists, so the undo is never overwritten; delete it once it is no longer needed. A user who has no crontab yet
+   runs `: > ~/crontab.before-backup`, then the same commands without the first two lines.
 
    ```bash
-   [ ! -e ~/crontab.before-backup ] && crontab -l > ~/crontab.before-backup &&
+   [ ! -e ~/crontab.before-backup ] && crontab -l > ~/crontab.before-backup.tmp &&
+     mv -f ~/crontab.before-backup.tmp ~/crontab.before-backup &&
      { cat ~/crontab.before-backup
        grep -qF 'recipe-mealie/backup.sh >>' ~/crontab.before-backup ||
          echo '17 3 * * * $HOME/recipe-mealie/backup.sh >> $HOME/recipe-mealie-backups/backup.log 2>&1'
@@ -111,7 +125,13 @@ the new script beside one of them is not held back.
 
 **Undo**, in the reverse order:
 
-1. Make sure there is no marker (`~/recipe-mealie-backups/.restart-needed`).
+1. With the new script still in place, start what an interrupted backup may have left stopped. This prints
+   `no marker` (after a `recovered` line if it started something):
+
+   ```bash
+   ~/recipe-mealie/backup.sh --recover && [ ! -e ~/recipe-mealie-backups/.restart-needed ] && echo no marker
+   ```
+
 2. Restore the cron lines: `crontab ~/crontab.before-backup`.
 3. Restore the script: `cd ~/recipe-mealie && mv -f backup.sh.previous backup.sh`.
 
@@ -140,12 +160,15 @@ The backup starts again only the services it stopped; a service that was already
 - **TERM, HUP or INT** (a hang-up, Ctrl-C, or a stop that signals the job): the run starts the services again and
   exits with status 143, 129 or 130. A further signal does not cut that restart short. Instead of the completion
   line it logs `backup: error: ended by TERM; started mealie inbox again`.
-- **A kill, or a shutdown during the run:** the services stay stopped and the marker stays. At shutdown, cron does
-  not signal its jobs and Docker goes away, and after the boot Docker's `unless-stopped` does not start a container
-  that was stopped by hand.
-  - **After the boot,** `backup.sh --recover` starts what the marker lists. It waits up to `MEALIE_BACKUP_WAIT`
-    (and up to about 12 s more for its last check) for Docker to answer, then logs `backup: recovered: started …`.
-    If Docker does not answer, or the start fails, it logs an error, exits with status 1 and keeps the marker.
+- **A kill, or a shutdown during the run:** the services stay stopped and the marker stays. At shutdown, nothing
+  signals cron's jobs before the last TERM and KILL to every process, when Docker has already stopped; after the
+  boot Docker's `unless-stopped` does not start a container that was stopped by hand. A kill during the restart
+  does not stop its Compose command, which runs in a session of its own: what it starts runs, and the marker stays.
+  - **After the boot,** `backup.sh --recover` stops, then starts what the marker lists. The stop finishes one that
+    Docker may still be doing for a run killed moments before (a listed service that runs is restarted). It waits
+    up to `MEALIE_BACKUP_WAIT` (and up to about 12 s more for its last check) for Docker to answer, then logs
+    `backup: recovered: started …`. If Docker does not answer, or the stop or start fails, it logs an error, exits
+    with status 1 and keeps the marker.
   - **Without a boot,** the next nightly backup starts them after its copy, and logs that it does.
   - **To keep such a service stopped,** delete the marker.
 - **One run at a time:** a second run waits up to `MEALIE_BACKUP_WAIT` for the first one, then gives up with exit

@@ -84,15 +84,16 @@ The attached disk protects against internal storage failure; it is in the same H
 
 **Interrupted backups (2026-12-11, recipe-m78).** The HomeLab's `/bin/sh` is dash 0.5.12. dash runs no EXIT trap
 when a signal ends a script, so `backup.sh` up to v0.3.0 left Mealie and the Inbox stopped after a TERM. That was
-first confirmed with stand-in services named like the real ones. At shutdown, cron's
-`KillMode=process` sends the job no signal and Docker goes away, so the restart fails. After the boot, Docker's
-`unless-stopped` policy leaves containers that were stopped by hand stopped.
+first confirmed with stand-in services named like the real ones. At shutdown, cron's `KillMode=process` lets
+no signal reach the job before Docker has gone, so the restart fails. After the boot, Docker's `unless-stopped`
+policy leaves containers that were stopped by hand stopped.
 
 The fix turns TERM, HUP and INT into an exit, and records what it stopped in a marker that `--recover` (`@reboot`)
-or the next backup uses. It also locks out overlapping runs. `tests/test_backup.py` covers 33 cases with a fake
+or the next backup uses. It also locks out overlapping runs. `tests/test_backup.py` covers 35 cases with a fake
 Docker that finishes a stop after its client dies.
 
-- **The fix:** all 33 cases pass under Ubuntu's dash 0.5.12 and under bash as `sh`.
+- **The fix:** all 35 cases pass under bash as `sh`. The first 33 also passed under Ubuntu's dash 0.5.12; the two
+  added for the `--recover` race below have not run under dash yet.
 - **v0.3.0 under dash:** TERM, HUP or INT during the stop, the copy or the restart ended the run with the signal
   and left both services stopped.
 - **v0.3.0 under bash:** a TERM, HUP or INT during the stop also left both services stopped. Docker finished the
@@ -115,6 +116,33 @@ verified:
   change under dash and bash.
 - **Known limit:** if something starts Mealie during the copy, the archive is taken with Mealie running, and
   nothing reports it.
+
+**Second review with real Docker (2026-12-11).** The same reviewer reports as verified, for the change above:
+
+- **A second signal during the restart** (TERM then TERM, TERM then INT, INT then INT, HUP then HUP) leaves both
+  services running and no marker.
+- **Unchanged nights:** a normal night is identical to v0.3.0.
+- **Tests and install steps:** the 33 tests passed under dash and bash, and the README's crontab step worked under
+  bash and zsh.
+
+The reviewer also reports:
+
+- **Shutdown** (the reviewer's inference): with cron's `KillMode=process`, nothing reaches the script before
+  systemd's final TERM and KILL of every process. By then Docker has stopped, so the marker stays for the
+  `@reboot` line.
+- **A KILL of the job's process group during the restart** leaves the Compose command running in its own session,
+  and it finishes. A start cut off this way ends with both services running and a leftover marker, which is
+  harmless. Since the change below, `--recover` at the next boot restarts those services once; otherwise the next
+  backup clears the marker.
+- **A race in `--recover`,** present before the change below: a KILL during the restart's stop, then `--recover`
+  within seconds. `--recover` reported the services started and removed the marker. Docker then finished the stop,
+  which left both services stopped with no marker.
+
+`--recover` now stops the listed services before it starts them, as the restart does. The stop waits for one that
+Docker is still doing. A normal boot costs nothing more: without a marker, `--recover` runs no Docker command. Two
+cases cover a KILL during the backup's stop and during the restart's stop. Without the change both fail under
+bash as `sh`: the start leaves the services Docker is still stopping alone, and `--recover` is still waiting for
+them to report healthy after 120 s.
 
 ### Home Import Inbox v0.2.0 (2026-12-03–04, recipe-ryy.8)
 

@@ -87,8 +87,9 @@ case $command in
             rm -f "$F/exit-stop"
             exit "$code"
         fi
+        # Like Compose, return once the daemon has finished the stop (also one that another client asked for).
         for s do
-            until [ "$(state "$s")" = stopped ]; do sleep 0.02; done
+            while [ "$(state "$s")" = stopping ]; do sleep 0.02; done
         done
         ;;
     start)
@@ -148,6 +149,18 @@ flock 9
 shift
 "$@"
 """
+
+
+def signal_group(process: subprocess.Popen, sig: int) -> None:
+    """Signal the process group of a run this test started in a session of its own (`Rig.start`), and nothing else.
+
+    The run must not have been reaped (until then its pid, and so its group's id, cannot be reused) and must lead its
+    own session and group.
+    """
+    assert process.poll() is None, "the run has already ended"
+    pid = process.pid
+    assert pid > 1 and os.getsid(pid) == pid and os.getpgid(pid) == pid, f"{pid} does not lead its own group"
+    os.killpg(pid, sig)
 
 
 def wait_for(predicate, timeout: float = 20) -> None:
@@ -315,7 +328,7 @@ def test_signal_to_the_job_starts_what_it_stopped(rig, sig, phase):
     process = rig.start()
     rig.reached(phase)
 
-    os.killpg(process.pid, sig)
+    signal_group(process, sig)
     if phase == "start":
         # The restart runs in a session of its own: the signal does not reach it, and the run waits for it.
         time.sleep(0.3)
@@ -344,10 +357,10 @@ def test_a_second_signal_does_not_cut_the_restart_short(rig, second):
     rig.block("start")
     process = rig.start()
     rig.reached("copy")
-    os.killpg(process.pid, signal.SIGTERM)
+    signal_group(process, signal.SIGTERM)
     rig.reached("start")  # the restart after the first signal
 
-    os.killpg(process.pid, second)
+    signal_group(process, second)
     time.sleep(0.3)
     rig.release("start")
     _, stderr = process.communicate(timeout=60)
@@ -364,7 +377,7 @@ def test_term_to_the_script_alone_ends_after_the_copy_and_restarts(rig):
     process = rig.start()
     rig.reached("copy")
 
-    os.kill(process.pid, signal.SIGTERM)
+    process.send_signal(signal.SIGTERM)
     time.sleep(0.3)
     assert process.poll() is None
     rig.release("copy")
@@ -408,11 +421,12 @@ def test_kill_leaves_the_marker_for_recover(rig, phase):
     process = rig.start()
     rig.reached(phase)
 
-    os.killpg(process.pid, signal.SIGKILL)
+    signal_group(process, signal.SIGKILL)
     process.wait(timeout=60)
 
     if phase == "start":
-        # The start runs in a session of its own and completes; the marker stays.
+        # The start runs in a session of its own and completes; the marker stays, and --recover restarts both: Docker
+        # shows a container it is still stopping as running.
         rig.release("start")
         wait_for(lambda: rig.states() == BOTH)
     else:
@@ -433,11 +447,39 @@ def test_kill_leaves_the_marker_for_recover(rig, phase):
     assert not rig.marker.exists()
 
 
+STOP_BOTH = "compose --env-file .env stop mealie inbox"
+
+
+@pytest.mark.parametrize("cut", ["backup", "restart"])
+def test_recover_right_after_a_kill_waits_for_the_stop_to_end(rig, cut):
+    """Docker finishes a stop that the killed run asked for; --recover starts the services only after it."""
+    rig.block("stop")
+    process = rig.start(FAKE_STOP_DELAY="3")
+    rig.reached("stop")
+    if cut == "restart":
+        signal_group(process, signal.SIGTERM)
+        # The restart's stop runs in a session of its own and waits for Docker.
+        wait_for(lambda: rig.calls().count(STOP_BOTH) == 2)
+    signal_group(process, signal.SIGKILL)
+    process.wait(timeout=60)
+    assert rig.states() == {"mealie": "stopping", "inbox": "stopping"}
+    assert rig.marker.read_text() == "mealie\ninbox\n"
+
+    result = rig.run("--recover")
+
+    assert result.returncode == 0, result.stderr
+    assert "recovered: started mealie inbox" in result.stdout
+    assert rig.settle() == BOTH
+    assert not rig.marker.exists()
+    recover = rig.calls()[rig.calls().index("version") :]
+    assert recover[1:3] == [STOP_BOTH, "compose --env-file .env start mealie inbox"]
+
+
 def test_next_backup_starts_what_a_killed_run_left_stopped(rig):
     rig.block("copy")
     process = rig.start()
     rig.reached("copy")
-    os.killpg(process.pid, signal.SIGKILL)
+    signal_group(process, signal.SIGKILL)
     process.wait(timeout=60)
     rig.settle()
     partial = [name for name in rig.archives() if name.endswith(".partial")]
@@ -583,7 +625,7 @@ def test_service_stopped_before_an_interrupted_backup_stays_stopped(rig):
     rig.block("copy")
     process = rig.start()
     rig.reached("copy")
-    os.killpg(process.pid, signal.SIGKILL)
+    signal_group(process, signal.SIGKILL)
     process.wait(timeout=60)
     rig.settle()
     assert rig.marker.read_text() == "mealie\n"
@@ -594,7 +636,7 @@ def test_service_stopped_before_an_interrupted_backup_stays_stopped(rig):
     rig.block("copy")
     process = rig.start()
     rig.reached("copy")
-    os.killpg(process.pid, signal.SIGTERM)
+    signal_group(process, signal.SIGTERM)
     _, stderr = process.communicate(timeout=60)
     assert "started mealie again" in stderr
     assert rig.settle() == {"mealie": "running", "inbox": "stopped"}
