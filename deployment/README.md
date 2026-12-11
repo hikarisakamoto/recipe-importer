@@ -221,11 +221,27 @@ An administrator prepares the disk once (with sudo; the script never does this):
   `install -d -m 700 -o <user> -g <user> /mnt/<disk>/recipe-mealie-backups`.
 - As the deploying user, `findmnt -n -o UUID --mountpoint /mnt/<disk>` prints the filesystem's UUID.
 
-Install the script next to `backup.sh` and add a cron line 30 minutes after the backup:
+Install the script next to `backup.sh`:
 
 ```bash
 cp deployment/backup-copy.sh ~/recipe-mealie/backup-copy.sh && chmod 700 ~/recipe-mealie/backup-copy.sh
-( crontab -l 2>/dev/null; echo '47 3 * * * MEALIE_COPY_SOURCE=$HOME/recipe-mealie-backups MEALIE_COPY_MOUNT=/mnt/<disk> MEALIE_COPY_UUID=<filesystem-uuid> MEALIE_COPY_DEST=/mnt/<disk>/recipe-mealie-backups $HOME/recipe-mealie/backup-copy.sh >> $HOME/recipe-mealie-backups/backup-copy.log 2>&1' ) | crontab -
+```
+
+Then add a cron line 30 minutes after the backup, the same way as the backup's cron lines: the crontab is saved
+first to `~/crontab.before-copy` (the undo), the line is added only if it is missing, and nothing changes if
+`crontab -l` fails. The commands do nothing while an earlier `~/crontab.before-copy` exists. The last command lists
+only the added line. A user who has no crontab yet runs `: > ~/crontab.before-copy`, then the same commands without
+the first three lines. Undo: `crontab ~/crontab.before-copy && rm -f ~/crontab.with-copy`.
+
+```bash
+[ ! -e ~/crontab.before-copy ] &&
+  { crontab -l > ~/crontab.before-copy.tmp || { rm -f ~/crontab.before-copy.tmp; false; }; } &&
+  mv -f ~/crontab.before-copy.tmp ~/crontab.before-copy &&
+  { cat ~/crontab.before-copy
+    grep -qF 'recipe-mealie/backup-copy.sh' ~/crontab.before-copy ||
+      echo '47 3 * * * MEALIE_COPY_SOURCE=$HOME/recipe-mealie-backups MEALIE_COPY_MOUNT=/mnt/<disk> MEALIE_COPY_UUID=<filesystem-uuid> MEALIE_COPY_DEST=/mnt/<disk>/recipe-mealie-backups $HOME/recipe-mealie/backup-copy.sh >> $HOME/recipe-mealie-backups/backup-copy.log 2>&1'
+  } > ~/crontab.with-copy &&
+  crontab ~/crontab.with-copy && crontab -l | diff ~/crontab.before-copy -
 ```
 
 | Setting | Meaning |
