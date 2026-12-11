@@ -7,7 +7,7 @@ library. It combines captions or local transcription with video frames using Oll
 publishes ingredients, instructions, links to video timestamps, and pictures when available. Mealie stays usable
 when the computer doing the imports is off.
 
-**Version:** [v0.3.0](https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.3.0). License: **MIT**.
+**Version:** [v0.3.1](https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.3.1). License: **MIT**.
 See [known limitations and verification results](docs/FINDINGS.md#final-end-to-end-verification-2026-12-02-recipe-i8j7).
 
 ## Quick start
