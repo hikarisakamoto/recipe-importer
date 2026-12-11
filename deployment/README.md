@@ -5,7 +5,8 @@ Decisions and measurements: [docs/FINDINGS.md](../docs/FINDINGS.md) §2 and §4.
 
 ## Deploy
 
-On the HomeLab host, as a user in the `docker` group (no sudo needed):
+On the HomeLab host, as a user in the `docker` group (no sudo needed). `config --quiet` validates the files; repeat
+the last command until it prints `healthy`:
 
 ```bash
 mkdir -p ~/recipe-mealie/data
@@ -15,19 +16,20 @@ mkdir -p ~/recipe-mealie/data
 #   MEALIE_BASE_URL=http://<homelab-ip>:9925
 #   MEALIE_PUID / MEALIE_PGID       from `id -u` / `id -g`
 cd ~/recipe-mealie
-docker compose --env-file .env config --quiet     # validate
+docker compose --env-file .env config --quiet
 docker compose --env-file .env pull mealie
 docker compose --env-file .env up -d mealie
-docker inspect -f '{{.State.Health.Status}}' recipe-mealie   # wait for "healthy"
+docker inspect -f '{{.State.Health.Status}}' recipe-mealie
 ```
 
 Exposure: the port is published on the LAN address only. Docker-published ports bypass ufw, so the bind address is
-the real control; do not forward the port on the router and do not bind to `0.0.0.0`. Check on the HomeLab, then
-from the main computer:
+the real control; do not forward the port on the router and do not bind to `0.0.0.0`. Check on the HomeLab that
+`ss` lists the Local Address `<homelab-ip>:9925` only, then from the main computer that `curl` shows the version and
+`"allowSignup": false`:
 
 ```bash
-ss -ltn 'sport = :9925'                            # Local Address <homelab-ip>:9925 only
-curl -s http://<homelab-ip>:9925/api/app/about     # version, "allowSignup": false
+ss -ltn 'sport = :9925'
+curl -s http://<homelab-ip>:9925/api/app/about
 ```
 
 The whole LAN and firewall model, and what to do after a network change (router, subnet or HomeLab address):
@@ -54,15 +56,18 @@ read each release's notes before upgrading. Upgrade promptly when a release fixe
 
 ## Upgrade with a backup
 
+Copy SQLite with Mealie stopped. After the start, migrations can take a minute: repeat `docker inspect` until it
+prints `healthy`; `curl` then shows the new version.
+
 ```bash
 cd ~/recipe-mealie
 docker compose --env-file .env stop mealie
-tar -czf ~/recipe-mealie-backup-$(date +%Y%m%d).tar.gz data compose.yaml   # SQLite: copy with Mealie stopped
+tar -czf ~/recipe-mealie-backup-$(date +%Y%m%d).tar.gz data compose.yaml
 # bump the image tag in deployment/compose.yaml in the repository (reviewed change), copy it to ~/recipe-mealie
 docker compose --env-file .env pull mealie
 docker compose --env-file .env up -d mealie
-docker inspect -f '{{.State.Health.Status}}' recipe-mealie   # migrations can take a minute
-curl -s http://<homelab-ip>:9925/api/app/about     # the new version
+docker inspect -f '{{.State.Health.Status}}' recipe-mealie
+curl -s http://<homelab-ip>:9925/api/app/about
 ```
 
 Then open a recipe and run `recipe doctor` and `recipe storage` from the main computer: the doctor warns about a
@@ -107,7 +112,8 @@ script beside one of them is not held back.
    undo. It is written under a temporary name, renamed once `crontab -l` has worked, and removed if it fails: then
    nothing is changed and no copy is saved. The commands do nothing while an earlier `~/crontab.before-backup`
    exists, so the undo is never overwritten; delete it once it is no longer needed. The new crontab is written to
-   `~/crontab.with-backup`, a name of this step's own. A user who has no crontab yet runs
+   `~/crontab.with-backup`, a name of this step's own. The last command lists only the added lines. A user who has
+   no crontab yet (the commands then print `no crontab for <user>` and change nothing) runs
    `: > ~/crontab.before-backup`, then the same commands without the first three lines.
 
    ```bash
@@ -120,13 +126,13 @@ script beside one of them is not held back.
        grep -qF 'backup.sh --recover' ~/crontab.before-backup ||
          echo '@reboot $HOME/recipe-mealie/backup.sh --recover >> $HOME/recipe-mealie-backups/backup.log 2>&1'
      } > ~/crontab.with-backup &&
-     crontab ~/crontab.with-backup && crontab -l | diff ~/crontab.before-backup -   # lists only the added lines
+     crontab ~/crontab.with-backup && crontab -l | diff ~/crontab.before-backup -
    ```
 
 3. **Check** that `--recover` does nothing. The checksum (the same `<sha256>`) makes sure the new script is in
    place: a version up to v0.3.0 ignores `--recover` and would run a full backup, with Mealie and the inbox stopped
-   for about 45 s. This prints `backup.sh: OK` and `0`; `backup.sh: FAILED` and `1` mean step 1 is not done, and
-   nothing ran.
+   for about 45 s. This prints `backup.sh: OK` and `0`; `backup.sh: FAILED`, a `WARNING` line from `sha256sum` and
+   `1` mean step 1 is not done, and nothing ran.
 
    ```bash
    cd ~/recipe-mealie && echo '<sha256>  backup.sh' | sha256sum -c - && ./backup.sh --recover; echo $?
@@ -139,8 +145,8 @@ script beside one of them is not held back.
 
 1. With the new script still in place (the checksum checks it), start what an interrupted backup may have left
    stopped. This prints `backup.sh: OK` and `no marker`. If it starts something, Compose's progress lines and a
-   `backup: recovered: started …` line come between them. `backup.sh: FAILED` means the new script is not in place,
-   so there is no marker: go on with step 2.
+   `backup: recovered: started …` line come between them. `backup.sh: FAILED` (and a `WARNING` line) means the new
+   script is not in place, so there is no marker: go on with step 2.
 
    ```bash
    cd ~/recipe-mealie && echo '<sha256>  backup.sh' | sha256sum -c - && ./backup.sh --recover &&
@@ -260,22 +266,25 @@ elsewhere.
 
 ## Restore
 
+Keep `data.before-restore` until the restore is checked; repeat `docker inspect` until it prints `healthy`:
+
 ```bash
 cd ~/recipe-mealie
 docker compose --env-file .env stop mealie
-mv data data.before-restore                      # keep until the restore is checked
+mv data data.before-restore
 tar -xzf ~/recipe-mealie-backups/mealie-<UTC time>.tar.gz data
 docker compose --env-file .env up -d mealie
-docker inspect -f '{{.State.Health.Status}}' recipe-mealie   # wait for "healthy"
+docker inspect -f '{{.State.Health.Status}}' recipe-mealie
 ```
 
 Check: log in, open a recipe, and run `recipe storage` from the main computer (the importer's token keeps working,
 since users and secrets are restored too). Then remove `data.before-restore`.
 
-To restore from the external disk, check the copy first, then use its path in the `tar` command:
+To restore from the external disk, check the copy first (`sha256sum -c` prints the archive's name and `OK`), then
+use its path in the `tar` command:
 
 ```bash
-cd /mnt/<disk>/recipe-mealie-backups && sha256sum -c mealie-<UTC time>.tar.gz.sha256   # "OK"
+cd /mnt/<disk>/recipe-mealie-backups && sha256sum -c mealie-<UTC time>.tar.gz.sha256
 ```
 
 ## Inbox
