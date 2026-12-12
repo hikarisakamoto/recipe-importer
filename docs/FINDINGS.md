@@ -554,7 +554,12 @@ repository update that rebuilds instruction and ingredient rows. It can log and 
 error, so HTTP 200 on bulk also needs per-recipe readback to establish success. The generic bulk PATCH uses
 the same rebuild path (see the title-update audit above). This run exercised the category-specific bulk
 endpoint and single PATCH on synthetic, owned recipes. It did not establish safety for other roles,
-all associations or media layouts, other releases, or production data. Historical backfill remains preview-only.
+all associations or media layouts, other releases, or production data.
+
+The subsequent operator-run rollout verified the pre-change backup SHA-256, SQLite integrity, and backed-up
+media against live files before writing. It applied one category-only PATCH per reviewed recipe and verified
+full recipe readback by UUID and slug, logical references, and media after each save. The final inventory had
+no uncategorized completed imports. The shipped backfill CLI remains preview-only.
 
 ### Inbox recipe links after a rename (2026-12-05, recipe-ryy.11)
 

@@ -36,7 +36,10 @@ It preserves any existing category assignment, and withholds proposals for ambig
 the scanned inventory changes. `unmarked` counts records without the importer marker; these are excluded.
 The final recheck detects changes during the scan; it does not make the manifest a current or atomic snapshot.
 
-There is no apply command. Both supported category-only routes on 3.31.0 rebuild unrelated instruction and
-ingredient rows, even when a repeated bulk call does not add another category association. A historical rollout
-needs a separate operator decision that accounts for these rewrites, a reviewed fresh preview, and a verified
-backup. See the [staging findings](FINDINGS.md#category-only-updates-on-mealie-v3310-recipe-ek1).
+The shipped command is preview-only. Both supported category-only routes on 3.31.0 rebuild unrelated
+instruction and ingredient rows, even when a repeated bulk call does not add another category association.
+The historical rollout used reviewed assignments, a verified pre-change backup, and one category-only PATCH
+per recipe. Each save was checked against the reviewed snapshot, including recipe contents, logical references,
+and media, before the next write. A final inventory check confirmed no completed imports remained uncategorized.
+See the [staging findings](FINDINGS.md#category-only-updates-on-mealie-v3310-recipe-ek1) for the observed
+row rewrites.
