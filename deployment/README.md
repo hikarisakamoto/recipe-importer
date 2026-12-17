@@ -41,6 +41,19 @@ curl -s http://<homelab-ip>:9925/api/app/about
 The whole LAN and firewall model, and what to do after a network change (router, subnet or HomeLab address):
 [README, Network and firewall](../README.md#network-and-firewall).
 
+## Record the deployed release
+
+Whenever a release's files are copied to the HomeLab (`compose.yaml`, the backup scripts, the inbox source), write
+that release's commit to `~/recipe-mealie/REVISION`, so that the host itself says which release it runs. From a
+checkout that has the tag:
+
+```bash
+git -C <checkout> rev-parse '<tag>^{commit}' | ssh <user>@<homelab-ip> 'cat > recipe-mealie/REVISION'
+```
+
+The file names one release. After a partial update (the backup script alone, say), write it only once every
+deployed file matches that release.
+
 ## First start (in the browser, immediately)
 
 1. Log in with Mealie's documented default admin (`changeme@example.com` / `MyPassword`) and change the email and
