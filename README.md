@@ -385,8 +385,8 @@ request (for example Caddy with Sablier). It is built for that:
   only requests through the proxy wake it or keep it awake. If the proxy uses your own certificate authority, set
   `RECIPE_CA_FILE` to a bundle that holds its root. That also covers Mealie when it sits behind the same proxy.
 - **`GET /healthz`** answers once it is ready; let the proxy wait for the container's health check, polled often
-  while it starts (Compose: `start_period` with `start_interval: 1s`), so a wake is held for about a second rather
-  than the check's normal interval.
+  while it starts (Compose: `start_period` with `start_interval: 1s`), so a wake is held for about 3 seconds (3.3 s
+  measured behind Caddy with Sablier) rather than up to the check's normal interval.
 
 Give it an idle time longer than a round of start signals (about 25 minutes with the defaults), so that a round can
 finish before it sleeps. While it is asleep, links cannot be queued unless the request wakes it, and the old port
