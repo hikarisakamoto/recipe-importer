@@ -84,6 +84,10 @@ services:
       INBOX_ALLOWED_HOSTS: "${INBOX_ALLOWED_HOSTS:-}"
       MEALIE_BASE_URL: "${MEALIE_BASE_URL:?set MEALIE_BASE_URL in .env}"
       INBOX_MEALIE_URL: "${INBOX_MEALIE_URL:-http://mealie:9000}"
+      # Optional start signal to the PC worker (ADR 0011). Empty address: the inbox never connects to the PC.
+      INBOX_WORKER_START: "${INBOX_WORKER_START:-}"
+      INBOX_WORKER_START_INTERVAL: "${INBOX_WORKER_START_INTERVAL:-300}"
+      INBOX_WORKER_START_TRIES: "${INBOX_WORKER_START_TRIES:-6}"
       PYTHONDONTWRITEBYTECODE: "1"
     volumes:
       - ./inbox/app:/app:ro

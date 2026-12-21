@@ -1,0 +1,13 @@
+[Unit]
+Description=Import due recipes from the home inbox (one run per start signal)
+# One instance per signal. Forget it when it ends, also after a failed import; the journal keeps its output.
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=%h/.local/bin/recipe inbox
+# The connection only starts the run: the worker reads nothing from it and writes nothing to it.
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+# Let SIGTERM unwind the import and allow up to 60 seconds for the configured Ollama stop command.
+TimeoutStopSec=3min

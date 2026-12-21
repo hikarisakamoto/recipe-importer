@@ -1,9 +1,11 @@
 import json
 import logging
 import re
+import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from dataclasses import replace
@@ -12,17 +14,19 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Barrier, Thread
+from time import sleep
 from urllib.parse import urlencode
 
 import pytest
 
-from importer.inbox_server import Config, InboxError, InboxServer, InboxStore, mealie_available
+from importer.inbox_server import Config, InboxError, InboxServer, InboxStore, WorkerStart, mealie_available
 from importer.sources import SourceError
 
 TOKEN = "worker-token-for-local-tests-only"
 HOST = "inbox.example.test:9926"
 MEALIE = "https://recipes.example.test/library"
 RECIPE = f"{MEALIE}/g/home/r/soup"
+PC = ("192.0.2.5", 9927)
 HEARTBEAT = "/api/worker/heartbeat"
 CLAIM = "/api/worker/claim"
 DAY = 86400
@@ -276,6 +280,190 @@ def test_prune_done_only_after_thirty_days(maintenance, config, store, clock):
     assert job(store, queued)["state"] == "queued"
 
 
+def test_config_worker_start(config):
+    env = {"MEALIE_BASE_URL": MEALIE, "INBOX_ALLOWED_HOSTS": HOST, "INBOX_WORKER_TOKEN": TOKEN}
+    assert (config.worker_start, config.start_interval, config.start_tries) == (None, 300, 6)
+    # Compose passes unset settings as empty strings.
+    empty = Config.from_env({
+        **env, "INBOX_WORKER_START": "", "INBOX_WORKER_START_INTERVAL": "", "INBOX_WORKER_START_TRIES": "",
+    })
+    assert (empty.worker_start, empty.start_interval, empty.start_tries) == (None, 300, 6)
+    for address, expected in (
+        ("192.0.2.5:9927", PC), (" pc.example.test:1 ", ("pc.example.test", 1)), ("[::1]:65535", ("::1", 65535)),
+    ):
+        assert Config.from_env({**env, "INBOX_WORKER_START": address}).worker_start == expected
+    chosen = Config.from_env({**env, "INBOX_WORKER_START_INTERVAL": "120", "INBOX_WORKER_START_TRIES": "1"})
+    assert (chosen.start_interval, chosen.start_tries) == (120, 1)
+    for bad in (
+        {"INBOX_WORKER_START": "192.0.2.5"}, {"INBOX_WORKER_START": "192.0.2.5:0"},
+        {"INBOX_WORKER_START": "192.0.2.5:65536"}, {"INBOX_WORKER_START": "http://192.0.2.5:9927"},
+        {"INBOX_WORKER_START_INTERVAL": "0"}, {"INBOX_WORKER_START_INTERVAL": "soon"},
+        {"INBOX_WORKER_START_TRIES": "0"}, {"INBOX_WORKER_START_TRIES": "-1"},
+    ):
+        with pytest.raises(ValueError):
+            Config.from_env({**env, **bad})
+
+
+class Signals:
+    """Stands in for the connection to the PC's start port."""
+
+    def __init__(self, store, **settings):
+        self.calls = []
+        self.answer = False
+        store.config = replace(store.config, **{"worker_start": PC, **settings})
+        self.start = WorkerStart(store, connect=self.connect)
+
+    def connect(self, address):
+        self.calls.append(address)
+        if not self.answer:
+            raise TimeoutError
+
+    def step(self):
+        """Return how many signals this step sent."""
+        before = len(self.calls)
+        self.start.step()
+        return len(self.calls) - before
+
+
+def test_worker_start_tries_then_gives_up_until_a_new_round(store, clock, caplog):
+    caplog.set_level(logging.INFO, logger="importer.inbox_server")
+    signals = Signals(store, start_interval=300, start_tries=3)
+    start = signals.start
+    assert signals.step() == 0 and start.status() == "idle (none sent yet)"
+
+    store.submit(video())
+    assert signals.step() == 1 and signals.calls == [PC]
+    assert start.status() == "tried 1 of 3 (last at 08:00 UTC, no answer)"
+    assert signals.step() == 0
+    clock.now += 299
+    assert signals.step() == 0
+    clock.now += 1
+    assert signals.step() == 1
+    clock.now += 300
+    assert signals.step() == 1
+    assert start.status() == "stopped after 3 tries (last at 08:10 UTC, no answer). Press Run now to try again."
+    clock.now += 30 * DAY
+    assert signals.step() == 0 and len(signals.calls) == 3
+    assert caplog.messages == [f"Worker start signal {n}/3: no answer" for n in (1, 2, 3)]
+
+    # Run now, Queue video, Retry and Resume call new_round: one signal at once, then the interval again.
+    signals.answer = True
+    start.new_round()
+    assert start.status() == "trying now"
+    assert signals.step() == 1
+    assert start.status().startswith("tried 1 of 3 (last at ") and start.status().endswith(", the PC answered)")
+    assert signals.step() == 0
+    clock.now += 300
+    assert signals.step() == 1 and start.tries == 2
+    assert caplog.messages[-1] == "Worker start signal 2/3: sent"
+
+
+def test_worker_start_round_ends_when_no_job_waits(store, clock):
+    signals = Signals(store, start_tries=2)
+    start = signals.start
+    store.submit(video())
+    assert signals.step() == 1
+    claim = store.claim()
+    # A running job: the worker is at work, so no signal and the round is over.
+    clock.now += 300
+    assert signals.step() == 0 and start.tries == 0
+    assert start.status() == "idle (last at 08:00 UTC, no answer)"
+    record(store, claim, "failed", reason="Try again tomorrow")
+    clock.now += DAY - 1
+    assert signals.step() == 0
+    # The job is due again by itself a day later: a new round, with its first signal at once.
+    clock.now += 1
+    assert signals.step() == 1 and start.tries == 1
+    clock.now += 300
+    assert signals.step() == 1
+    clock.now += 300
+    assert signals.step() == 0 and start.status().startswith("stopped after 2 tries")
+
+
+def test_worker_start_respects_pause_and_recovers_a_job_left_running(store, clock):
+    signals = Signals(store)
+    start = signals.start
+    store.submit(video())
+    store.set_paused(True)
+    start.new_round()
+    assert signals.step() == 0 and start.status() == "off while paused (none sent yet)"
+    store.set_paused(False)
+    assert signals.step() == 1
+
+    # An interrupted import leaves its job running: only a new round signals then, once.
+    store.claim()
+    clock.now += 300
+    assert signals.step() == 0
+    start.new_round()
+    assert signals.step() == 1
+    clock.now += 300
+    assert signals.step() == 0
+
+    # With nothing queued, Run now still sends its one signal.
+    store.heartbeat("0.1.0", "up")
+    record(store, store.claim(), "imported", recipe_url=RECIPE)
+    start.new_round()
+    assert signals.step() == 1 and signals.step() == 0 and len(signals.calls) == 3
+
+
+def test_worker_start_unset_never_signals(store, clock):
+    calls = []
+    start = WorkerStart(store, connect=calls.append)
+    assert store.config.worker_start is None
+    store.submit(video())
+    start.new_round()
+    start.step()
+    clock.now += DAY
+    start.step()
+    assert calls == [] and start.status() == ""
+
+
+def test_worker_start_thread_survives_an_unexpected_error(store, caplog):
+    start = Signals(store).start
+    steps = []
+
+    def step():
+        steps.append(len(steps))
+        if len(steps) == 1:
+            raise RuntimeError("secret detail")
+        start.close()
+
+    start.step = step
+    start._wake.set()  # Do not wait for the next look at the queue.
+    start.run()
+    assert len(steps) == 2
+    assert caplog.messages == ["Worker start signal: unexpected RuntimeError"]
+
+
+def test_worker_start_unset_starts_no_thread(config, clock):
+    def threads():
+        return sum(thread.name == "worker-start" for thread in threading.enumerate())
+
+    before = threads()  # Threads of earlier tests may still be ending; they can only become fewer.
+    with InboxServer(config, clock=clock):
+        assert threads() <= before
+    with InboxServer(replace(config, worker_start=("127.0.0.1", 9)), clock=clock):
+        assert threads() >= 1
+
+
+def test_worker_start_opens_and_closes_a_connection_from_its_thread(config, clock, monkeypatch):
+    monkeypatch.setattr("importer.inbox_server.mealie_available", lambda url: True)
+    with closing(socket.create_server(("127.0.0.1", 0))) as pc:
+        pc.settimeout(5)
+        with serving(InboxServer(replace(config, worker_start=pc.getsockname()), clock=clock)) as server:
+            server.store.submit(video())
+            server.worker_start.new_round()
+            with closing(pc.accept()[0]) as connection:
+                connection.settimeout(5)
+                assert connection.recv(1) == b""  # Closed by the inbox with nothing sent.
+            for _ in range(500):
+                if server.worker_start.answered:
+                    break
+                sleep(0.01)
+            page = browser_request(server, "/")[2]
+            assert re.search(r"<p>Start signal: tried 1 of 6 \(last at \d\d:\d\d UTC, the PC answered\)</p>", page)
+
+
 @contextmanager
 def serving(server):
     with server:
@@ -426,7 +614,8 @@ def test_inbox_page_status_jobs_and_escaping(inbox, config, clock, monkeypatch, 
     monkeypatch.setattr("importer.inbox_server.mealie_available", probe)
     status, headers, page = browser_request(inbox, "/")
     assert status == 200
-    assert "Mealie: reachable · PC: offline, never seen · Ollama: unknown" in page
+    assert "Mealie: reachable · PC: never seen · Ollama: unknown" in page
+    assert "Start signal" not in page
     assert headers["Content-Type"] == "text/html; charset=utf-8"
     assert headers["Content-Security-Policy"] == (
         "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
@@ -470,11 +659,11 @@ def test_inbox_page_status_jobs_and_escaping(inbox, config, clock, monkeypatch, 
     clock.now += 179
     assert "PC: online · Ollama: up" in browser_request(inbox, "/")[2]
     clock.now += 1
-    assert "PC: offline, last seen 3 minutes ago · Ollama: up" in browser_request(inbox, "/")[2]
+    assert "PC: last seen 3 minutes ago · Ollama: up" in browser_request(inbox, "/")[2]
     assert probe_calls == [config.mealie_url] * 4
 
 
-def test_inbox_form_actions_and_get_never_mutates(inbox, clock, caplog):
+def test_inbox_form_actions_and_get_never_mutates(inbox, clock, caplog, monkeypatch):
     caplog.set_level(logging.INFO, logger="importer.inbox_server")
     store = inbox.store
     failed = failed_job(store, 1, "Import failed")
@@ -489,14 +678,18 @@ def test_inbox_form_actions_and_get_never_mutates(inbox, clock, caplog):
         assert browser_request(inbox, path + "?" + urlencode({"csrf": token, "url": video(3)}))[0] == 405
     assert store.snapshot() == before
 
+    rounds = []
+    monkeypatch.setattr(inbox.worker_start, "new_round", lambda: rounds.append(len(caplog.messages)))
     headers = {"Origin": origin(inbox)}
     body = {"csrf": token}
     form_post(inbox, "/submit?hide-query", {**body, "url": video(3)}, "queued", **headers)
+    assert len(rounds) == 1
     assert "Video queued." in browser_request(inbox, "/?m=queued")[2]
     form_post(inbox, "/submit", {**body, "url": video(3)}, "duplicate", **headers)
     form_post(inbox, "/submit", {**body, "url": "https://example.test/"}, "invalid", **headers)
     form_post(inbox, "/pause", body, "paused", **headers)
     assert store.snapshot()[0]["paused"]
+    assert len(rounds) == 1  # Not for a duplicate, an invalid link or Pause.
     form_post(inbox, "/run-now", body, "run-now", **headers)
     assert job(store, delayed)["next_attempt_at"] == clock.now
     assert store.claim() is None
@@ -504,9 +697,11 @@ def test_inbox_form_actions_and_get_never_mutates(inbox, clock, caplog):
     assert not store.snapshot()[0]["paused"]
     form_post(inbox, retry, body, "retried", **headers)
     assert (job(store, failed)["state"], job(store, failed)["attempts"]) == ("queued", 0)
+    assert len(rounds) == 4  # Run now, Resume and Retry each start a new round of start signals.
     form_post(inbox, retry, body, "conflict", **headers)
     form_post(inbox, remove, body, "removed", **headers)
     form_post(inbox, remove, body, "missing", **headers)
+    assert len(rounds) == 4
     assert delayed not in {row["id"] for row in store.snapshot()[1]}
     assert "POST /submit 303" in caplog.messages and "hide-query" not in caplog.text
     assert token not in caplog.text

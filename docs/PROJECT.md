@@ -976,6 +976,10 @@ Do not introduce authentication systems or reverse proxies unless necessary.
 login; browser actions use CSRF and Origin checks, and the worker API requires a separate Bearer token.
 The main PC has no inbound port. The inbox has no Mealie credentials.
 
+2026-12-21 — [ADR 0011](decisions/0011-inbox-worker-on-demand.md) gives the main PC one inbound port for the
+inbox's start signal: an empty TCP connection, allowed by the PC's firewall from the HomeLab only, with no
+authentication (owner decision). It can only start the same `recipe inbox` run the owner could start by hand.
+
 ## 16. Implementation language
 
 Evaluate Python and C#.
@@ -1137,6 +1141,9 @@ Track future increments in Beads without allowing them to expand the initial imp
 polling into scope through a small inbox page and a one-shot PC worker on a user timer. It replaces the
 deferred persistent-worker proposal. A custom frontend for the recipe library remains out of scope.
 
+2026-12-21 — [ADR 0011](decisions/0011-inbox-worker-on-demand.md) replaces the timer: the inbox signals the PC,
+which starts one worker run per signal. Nothing of the importer runs on the PC in between.
+
 ## 20. Explicitly avoid
 
 - Kubernetes.
@@ -1161,6 +1168,9 @@ deferred persistent-worker proposal. A custom frontend for the recipe library re
 
 2026-12-02 — [ADR 0010](decisions/0010-home-import-inbox.md) allows a small server-rendered inbox page
 with its own queue SQLite database alongside Mealie. The PC uses a timer, with no always-running custom worker.
+
+2026-12-21 — [ADR 0011](decisions/0011-inbox-worker-on-demand.md): no timer either. A systemd socket starts the
+one-shot worker when the inbox signals it.
 
 ## 21. Expected agent behavior
 

@@ -1,0 +1,18 @@
+[Unit]
+Description=Start signal for the home recipe inbox worker
+
+[Socket]
+# The HomeLab inbox opens a connection here when a job is due (ADR 0011). The connection is the whole signal:
+# it carries no data and gets no reply. Each one starts one recipe-inbox@.service; nothing runs in between.
+# All IPv4 addresses, so the socket is ready before the network is: the firewall must allow this port from the
+# HomeLab only (README, Network and firewall).
+ListenStream=0.0.0.0:9927
+Accept=yes
+# One run at a time. A signal during a run is dropped; the run in progress claims every due job itself.
+MaxConnections=1
+# Look at no more than 10 connections in 30 seconds, so a flood cannot keep starting runs. Others wait their turn.
+PollLimitIntervalSec=30s
+PollLimitBurst=10
+
+[Install]
+WantedBy=sockets.target

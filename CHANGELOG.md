@@ -2,6 +2,25 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- The inbox worker runs on demand instead of every minute
+  ([ADR 0011](docs/decisions/0011-inbox-worker-on-demand.md)). The systemd user timer is replaced by a socket unit
+  (`recipe-inbox.socket`, TCP 9927) that starts one `recipe inbox` run per connection; nothing of the importer runs
+  on the PC in between. The inbox opens that connection while a job is due: at once for a new link, Run now, Retry
+  or Resume, then every five minutes, six tries in all, then it waits for Run now. New inbox settings
+  `INBOX_WORKER_START` (`<pc-ip>:9927`; unset, the inbox never connects to the PC), `INBOX_WORKER_START_INTERVAL`
+  and `INBOX_WORKER_START_TRIES`; the page shows a **Start signal** line. To update: replace the PC's units and add
+  one firewall rule ([README](README.md#set-up-the-inbox)), then set the address on the HomeLab
+  ([deployment/README.md](deployment/README.md#start-signal)).
+- The inbox page shows the PC as `last seen …` instead of `offline, last seen …` between runs.
+
+### Removed
+
+- `deployment/systemd/recipe-inbox.timer` and `recipe-inbox.service`.
+
 ## [0.3.2] - 2026-12-11
 
 ### Fixed
