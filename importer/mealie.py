@@ -205,6 +205,7 @@ def server_version(config: Config, *, transport: httpx.BaseTransport | None = No
     what = "read Mealie's version"
     with httpx.Client(
         base_url=config.mealie_url, headers={"Accept": "application/json"}, timeout=_TIMEOUT, transport=transport,
+        verify=config.tls_verify(),
     ) as client:
         version = _object(_Publisher(client).request("GET", "/api/app/about", what=what), what).get("version")
     if not isinstance(version, str) or not version.strip():
@@ -230,6 +231,7 @@ def _client(
         headers={"Authorization": f"Bearer {config.mealie_token}", "Accept": "application/json"},
         timeout=timeout,
         transport=transport,
+        verify=config.tls_verify(),
     )
 
 

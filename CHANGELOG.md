@@ -2,6 +2,21 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] - 2026-12-21
+
+### Added
+
+- `RECIPE_CA_FILE`: a PEM bundle trusted for HTTPS to Mealie and the inbox instead of the built-in list, for a
+  reverse proxy with your own certificate authority. It works the same from a shell and from the socket's service;
+  until now only the Mealie clients could be pointed at one, through `SSL_CERT_FILE`.
+- The inbox can sleep behind a reverse proxy that wakes it ([README](README.md#let-the-inbox-sleep)): the worker
+  waits up to 75 seconds for each inbox reply instead of 3, so the request that wakes it does not time out.
+
+### Fixed
+
+- The inbox stops at once on SIGTERM. As the container's PID 1 it ignored the signal and was killed after ten
+  seconds.
+
 ## [0.4.0] - 2026-12-21
 
 ### Changed
@@ -131,6 +146,7 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Extraction can miss or misread ingredient amounts, omit details, or choose inaccurate timestamps. See the
 [end-to-end accuracy findings](docs/FINDINGS.md#accuracy-of-the-published-recipe-data) for known limitations.
 
+[0.5.0]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.5.0
 [0.4.0]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.4.0
 [0.3.2]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.3.2
 [0.3.1]: https://github.com/hikarisakamoto/recipe-importer/releases/tag/v0.3.1

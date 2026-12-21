@@ -1,5 +1,7 @@
+import ssl
 from pathlib import Path
 
+import certifi
 import pytest
 
 from importer.config import (
@@ -201,6 +203,34 @@ def test_invalid_url_is_rejected_without_echoing_it(env, var, url, from_file):
         load_config(env)
     assert url not in str(exc.value)
     assert "secret" not in str(exc.value)
+
+
+def test_ca_file_unset_keeps_the_built_in_trust_list(env):
+    config = load_config(env)
+    assert config.ca_file is None and config.tls_verify() is True
+
+
+def test_ca_file_replaces_the_trust_list(env, monkeypatch, tmp_path):
+    bundle = tmp_path / "home" / "roots.pem"
+    bundle.parent.mkdir()
+    bundle.write_bytes(Path(certifi.where()).read_bytes())
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    write_env_file(env, "RECIPE_CA_FILE=~/roots.pem\n")
+    config = load_config(env)
+    assert config.ca_file == bundle
+    context = config.tls_verify()
+    assert isinstance(context, ssl.SSLContext) and context.verify_mode == ssl.CERT_REQUIRED
+    assert context.cert_store_stats()["x509_ca"] > 0
+
+
+@pytest.mark.parametrize("name", ["missing.pem", "empty.pem", "not-a-bundle.pem", "relative"])
+def test_unusable_ca_file_is_rejected_without_echoing_it(env, tmp_path, name):
+    (tmp_path / "empty.pem").write_text("")
+    (tmp_path / "not-a-bundle.pem").write_text("private text\n")
+    env["RECIPE_CA_FILE"] = name if name == "relative" else str(tmp_path / name)
+    with pytest.raises(ConfigError, match="RECIPE_CA_FILE") as error:
+        load_config(env)
+    assert name not in str(error.value) and "private" not in str(error.value)
 
 
 def test_bracketed_ipv6_with_port_is_valid(env):

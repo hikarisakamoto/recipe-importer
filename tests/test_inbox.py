@@ -2,10 +2,12 @@ import fcntl
 import json
 import os
 import signal
+import ssl
 import subprocess
 import sys
 from collections import deque
 from dataclasses import replace
+from pathlib import Path
 
 import httpx
 import pytest
@@ -316,3 +318,24 @@ def test_inbox_config_required_only_by_worker(worker, capsys):
 def test_doctor_health_does_not_send_token_or_heartbeat(worker):
     assert cli._doctor_inbox(worker.config) == ("OK", "reachable, token set.")
     assert worker.requests == [("inbox.test", "GET", "/healthz", None)]
+
+
+def test_inbox_clients_wait_for_a_wake_and_use_the_ca_file(worker, monkeypatch):
+    # A sleeping inbox behind a gateway answers its first request only once it is awake: reads wait longer than that,
+    # and RECIPE_CA_FILE verifies the gateway's certificate. Ollama keeps its short timeout.
+    context = ssl.create_default_context()
+    worker.config = replace(worker.config, ca_file=Path("/roots.pem"))
+    monkeypatch.setattr(type(worker.config), "tls_verify", lambda config: context)
+    seen = []
+    patched = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kwargs: seen.append(kwargs) or patched(**kwargs))
+    worker.heartbeat_replies.append({"paused": False, "due": False})
+    assert cli.main(["inbox"]) == 0
+    assert cli._doctor_inbox(worker.config) == ("OK", "reachable, token set.")
+    inbox_clients = [kwargs for kwargs in seen if str(kwargs["base_url"]) == "http://inbox.test"]
+    assert len(inbox_clients) == 2
+    for kwargs in inbox_clients:
+        assert kwargs["verify"] is context and kwargs["trust_env"] is False
+        assert kwargs["timeout"].read == 75.0 and kwargs["timeout"].connect == 3.0
+    (ollama,) = [kwargs for kwargs in seen if str(kwargs["base_url"]) == "http://ollama.test"]
+    assert ollama["timeout"] == 3.0 and "verify" not in ollama

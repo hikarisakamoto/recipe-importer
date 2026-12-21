@@ -1,6 +1,8 @@
 import json
 import logging
+import os
 import re
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -808,6 +810,39 @@ def test_mealie_probe_uses_only_the_unauthenticated_about_endpoint():
         assert mealie_available(url)
         assert not mealie_available(url)
     assert requests == [("/api/app/about", None)] * 2
+
+
+def test_sigterm_stops_the_server_cleanly_and_keeps_the_queue(tmp_path, config):
+    InboxStore(config).submit(video())
+    with closing(socket.socket()) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    root = Path(__file__).resolve().parents[1]
+    env = {
+        "PATH": os.environ.get("PATH", ""), "INBOX_WORKER_TOKEN": TOKEN, "INBOX_ALLOWED_HOSTS": HOST,
+        "MEALIE_BASE_URL": MEALIE, "INBOX_DB": str(config.db), "INBOX_BIND": "127.0.0.1",
+        "INBOX_BIND_PORT": str(port),
+    }
+    server = subprocess.Popen(
+        [sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+         "import importer.inbox_server as s; s.main()", str(root)],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    try:
+        for _ in range(200):
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=0.1).close()
+                break
+            except OSError:
+                sleep(0.05)
+        else:
+            pytest.fail("the inbox did not start listening")
+        server.send_signal(signal.SIGTERM)
+        assert server.wait(timeout=5) == 0
+    finally:
+        server.kill()
+        server.wait()
+    assert [row["state"] for row in InboxStore(config).snapshot()[1]] == ["queued"]
 
 
 def test_inbox_import_uses_only_standard_library():
