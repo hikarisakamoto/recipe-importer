@@ -530,7 +530,7 @@ class WorkerStart:
             return "trying now"
         if not due or not tries:
             return f"idle ({last})"
-        if tries >= config.start_tries:
+        if tries >= config.start_tries and answered is not None:  # the last try is over
             return f"stopped after {tries} tries ({last}). Press Run now to try again."
         return f"tried {tries} of {config.start_tries} ({last})"
 
