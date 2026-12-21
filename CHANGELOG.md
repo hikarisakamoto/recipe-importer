@@ -2,6 +2,21 @@
 
 This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `RECIPE_CA_FILE`: a PEM bundle trusted for HTTPS to Mealie and the inbox instead of the built-in list, for a
+  reverse proxy with your own certificate authority. It works the same from a shell and from the socket's service;
+  until now only the Mealie clients could be pointed at one, through `SSL_CERT_FILE`.
+- The inbox can sleep behind a reverse proxy that wakes it ([README](README.md#let-the-inbox-sleep)): the worker
+  waits up to 75 seconds for each inbox reply instead of 3, so the request that wakes it does not time out.
+
+### Fixed
+
+- The inbox stops at once on SIGTERM. As the container's PID 1 it ignored the signal and was killed after ten
+  seconds.
+
 ## [0.4.0] - 2026-12-21
 
 ### Changed

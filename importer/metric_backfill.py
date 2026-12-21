@@ -653,7 +653,7 @@ def main(argv=None):
         url = httpx.URL(config.mealie_url)
         _require(not (url.query or url.fragment or url.userinfo) and url.path == "/", "expected a Mealie origin URL")
         with httpx.Client(base_url=url, headers={"Authorization": f"Bearer {config.mealie_token}"},
-                          trust_env=False, timeout=30) as api:
+                          verify=config.tls_verify(), trust_env=False, timeout=30) as api:
             if args.command == "preview":
                 manifest = preview(api, replacement)
                 digest = _write(output, manifest)

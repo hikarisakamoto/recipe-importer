@@ -150,6 +150,7 @@ chmod 600 ~/.config/recipe/importer.env
 | `RECIPE_MEALIE_TOKEN` | none | API token of the dedicated non-admin importer user (secret, never logged) |
 | `RECIPE_INBOX_URL` | none | Home inbox HTTP(S) base URL, required for `recipe inbox` (e.g. `http://<homelab-ip>:9926`; host and port must be in `INBOX_ALLOWED_HOSTS`) |
 | `RECIPE_INBOX_TOKEN` | none | Secret matching the HomeLab's `INBOX_WORKER_TOKEN`, required for `recipe inbox`; never logged |
+| `RECIPE_CA_FILE` | none | PEM certificate bundle that replaces the built-in trusted list for HTTPS to Mealie and the inbox, e.g. a system bundle that also holds your own gateway's root (absolute path, `~` allowed) |
 | `RECIPE_OLLAMA_URL` | `http://127.0.0.1:11434` | Local Ollama server |
 | `RECIPE_OLLAMA_MODEL` | `gemma4:12b` | Model ([ADR 0004](docs/decisions/0004-model-and-inference-settings.md)) |
 | `RECIPE_OLLAMA_START` | none | Optional inbox-only command when Ollama is down and a job is due; command and readiness checks share 180 seconds (arguments, no shell) |
@@ -319,6 +320,8 @@ it too). Failed jobs retry once a day, up to three attempts total.
    ```dotenv
    RECIPE_INBOX_URL=http://<homelab-ip>:9926
    RECIPE_INBOX_TOKEN=<inbox-worker-token>
+   # Optional, for an inbox behind a reverse proxy with your own certificate authority:
+   #RECIPE_CA_FILE=/etc/ssl/certs/ca-certificates.crt
    # Optional, for a PC using local-ai:
    RECIPE_OLLAMA_START="local-ai engine"
    RECIPE_OLLAMA_STOP="systemctl --user stop local-ai-ollama.service"
@@ -365,6 +368,29 @@ it too). Failed jobs retry once a day, up to three attempts total.
 
 Links that contain the old address (bookmarks, recipe links printed by earlier imports) stop working; Mealie builds
 new links from `MEALIE_BASE_URL`.
+
+### Let the inbox sleep
+
+The inbox can run on demand behind a reverse proxy that stops an idle container and starts it again on the next
+request (for example Caddy with Sablier). It is built for that:
+
+- **Its queue is kept.** Jobs and their state are in its SQLite database; a stop between transactions loses nothing.
+  On SIGTERM it stops at once. A job claimed before the stop stays claimed: the worker's result report after the
+  wake is accepted as usual.
+- **A wake carries on with the queue.** When it starts with a job due and nothing running, it begins a new round of
+  [start signals](#import-from-any-device): one at once, then every five minutes, six in all. Nothing is eager: if
+  it is asleep, nothing signals the main computer.
+- **The worker can wake it.** `recipe inbox`, from its socket or by hand, waits up to 75 seconds for each reply, so
+  its first request survives a wake. Point `RECIPE_INBOX_URL` at the proxy's name, not at the inbox's own port:
+  only requests through the proxy wake it or keep it awake. If the proxy uses your own certificate authority, set
+  `RECIPE_CA_FILE` to a bundle that holds its root. That also covers Mealie when it sits behind the same proxy.
+- **`GET /healthz`** answers once it is ready; let the proxy wait for the container's health check, polled often
+  while it starts (Compose: `start_period` with `start_interval: 1s`), so a wake is held for about a second rather
+  than the check's normal interval.
+
+Give it an idle time longer than a round of start signals (about 25 minutes with the defaults), so that a round can
+finish before it sleeps. While it is asleep, links cannot be queued unless the request wakes it, and the old port
+answers nothing.
 
 ## Import a recipe
 

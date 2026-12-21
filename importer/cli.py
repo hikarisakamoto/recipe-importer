@@ -866,7 +866,7 @@ def _doctor_inbox(config: Config) -> tuple[str, str]:
     token = "token set" if config.inbox_token else "token not set"
     if not config.inbox_url:
         return "WARN" if config.inbox_token else "OK", f"not configured (no RECIPE_INBOX_URL; {token})."
-    if not inbox.healthy(config.inbox_url):
+    if not inbox.healthy(config.inbox_url, config.tls_verify()):
         return "FAIL", f"cannot reach GET /healthz (check RECIPE_INBOX_URL; {token})."
     if not config.inbox_token:
         return "WARN", "reachable, but token not set (RECIPE_INBOX_TOKEN)."

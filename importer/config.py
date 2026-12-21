@@ -7,6 +7,10 @@ The env file lives outside the repository, by default ``$XDG_CONFIG_HOME/recipe/
 line, whole-line ``#`` comments, an optional ``export`` prefix and optional surrounding quotes; nothing is expanded.
 
 Secrets: both tokens are left out of ``repr()``, and error messages name a setting but never echo its value.
+
+``RECIPE_CA_FILE`` names a PEM bundle that replaces the built-in list of trusted certificates for HTTPS to Mealie and
+the inbox, e.g. a system bundle that also holds a home gateway's own root. Unset, HTTPS uses the built-in list (and
+the Mealie clients still honour ``SSL_CERT_FILE``).
 """
 
 from __future__ import annotations
@@ -14,6 +18,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import ssl
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -27,6 +32,7 @@ ENV_VARS = {
     "mealie_token": "RECIPE_MEALIE_TOKEN",
     "inbox_url": "RECIPE_INBOX_URL",
     "inbox_token": "RECIPE_INBOX_TOKEN",
+    "ca_file": "RECIPE_CA_FILE",
     "ollama_url": "RECIPE_OLLAMA_URL",
     "ollama_model": "RECIPE_OLLAMA_MODEL",
     "ollama_start": "RECIPE_OLLAMA_START",
@@ -83,6 +89,11 @@ class Config:
     inbox_token: str | None = field(default=None, repr=False)
     ollama_start: tuple[str, ...] = ()
     ollama_stop: tuple[str, ...] = ()
+    ca_file: Path | None = None  # trusted certificates for HTTPS to Mealie and the inbox; None: the built-in list
+
+    def tls_verify(self) -> ssl.SSLContext | bool:
+        """The ``verify`` value for an HTTPS client of Mealie or the inbox. Raises ConfigError."""
+        return _tls_context(self.ca_file) if self.ca_file else True
 
     def require(self, *names: str) -> None:
         """Raise ConfigError listing every named setting that is not set, e.g. require("mealie_token")."""
@@ -112,6 +123,9 @@ def load_config(environ: Mapping[str, str] | None = None) -> Config:
         raise ConfigError("RECIPE_INBOX_TOKEN must be a valid Bearer token.")
     work_root = value("work_root")
     retention_days = value("retention_days")
+    ca_file = _absolute_path("ca_file", raw) if (raw := value("ca_file")) else None
+    if ca_file:
+        _tls_context(ca_file)  # report a missing or unreadable bundle now, not at the first HTTPS request
     return Config(
         mealie_url=_http_url("mealie_url", mealie_url) if mealie_url else None,
         mealie_token=value("mealie_token"),
@@ -121,6 +135,7 @@ def load_config(environ: Mapping[str, str] | None = None) -> Config:
         ollama_model=value("ollama_model") or DEFAULT_OLLAMA_MODEL,
         ollama_start=_command("ollama_start", value("ollama_start")),
         ollama_stop=_command("ollama_stop", value("ollama_stop")),
+        ca_file=ca_file,
         work_root=(
             _absolute_path("work_root", work_root)
             if work_root
@@ -209,6 +224,13 @@ def _inbox_base(value: str) -> str:
     if any(char in url for char in "\\?#"):
         raise ConfigError("RECIPE_INBOX_URL must be a base URL without a query or fragment.")
     return url
+
+
+def _tls_context(path: Path) -> ssl.SSLContext:
+    try:
+        return ssl.create_default_context(cafile=str(path))
+    except (OSError, ssl.SSLError, ValueError):
+        raise ConfigError(f"{ENV_VARS['ca_file']} must name a readable PEM certificate bundle") from None
 
 
 def _command(name: str, value: str | None) -> tuple[str, ...]:

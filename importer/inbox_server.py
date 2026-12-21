@@ -39,6 +39,7 @@ import logging
 import os
 import re
 import secrets
+import signal
 import socket
 import sqlite3
 import threading
@@ -888,8 +889,16 @@ class InboxHandler(BaseHTTPRequestHandler):
         pass
 
 
+def _stop(signum, frame) -> None:
+    raise KeyboardInterrupt
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    # Docker stops the container with SIGTERM, e.g. when a lifecycle manager puts it to sleep. As PID 1, Python would
+    # ignore it and be killed ten seconds later; stop at once instead. Every change is a committed SQLite transaction,
+    # so the queue is kept either way.
+    signal.signal(signal.SIGTERM, _stop)
     try:
         config = Config.from_env(os.environ)
         with InboxServer(config) as server:

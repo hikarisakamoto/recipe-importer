@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import signal
+import ssl
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -22,6 +23,10 @@ from importer.config import Config, ConfigError
 
 _LOG = logging.getLogger(__name__)
 _TIMEOUT = 3.0
+# The inbox may sleep behind a gateway that holds the first request until it has woken it (a few seconds; Caddy with
+# Sablier gives up after its own limit, e.g. 60 s). Any request can be that one: the first heartbeat, or a result
+# report after an import longer than the gateway's idle time. So reads from the inbox wait longer than a wake.
+_INBOX_TIMEOUT = httpx.Timeout(_TIMEOUT, read=75.0)
 _OLLAMA_START_TIMEOUT = 180
 _OLLAMA_STOP_TIMEOUT = 60
 _LOCK_NAME = "recipe-inbox.lock"
@@ -122,10 +127,10 @@ class _Inbox:
                 return
 
 
-def healthy(url: str) -> bool:
-    """Read the public health endpoint for doctor, without sending a token or changing state."""
+def healthy(url: str, verify: ssl.SSLContext | bool = True) -> bool:
+    """Read the public health endpoint for doctor, without sending a token or changing state; it may wake the inbox."""
     try:
-        with httpx.Client(base_url=url, timeout=_TIMEOUT, trust_env=False) as client:
+        with httpx.Client(base_url=url, timeout=_INBOX_TIMEOUT, verify=verify, trust_env=False) as client:
             with client.stream("GET", "/healthz") as response:
                 return response.status_code == 200
     except (httpx.RequestError, httpx.InvalidURL):
@@ -276,7 +281,7 @@ def run() -> int:
             with (
                 httpx.Client(
                     base_url=config.inbox_url, headers={"Authorization": f"Bearer {config.inbox_token}"},
-                    timeout=_TIMEOUT, trust_env=False,
+                    timeout=_INBOX_TIMEOUT, verify=config.tls_verify(), trust_env=False,
                 ) as client,
                 httpx.Client(base_url=config.ollama_url, timeout=_TIMEOUT, trust_env=False) as ollama,
             ):
