@@ -12,7 +12,8 @@ Measurements behind this document: [FINDINGS.md](FINDINGS.md).
 ## 1. Shape
 
 Two machines: the HomeLab runs Mealie and the inbox service in the same Compose project. The main
-computer runs the short-lived CLI on demand and a systemd user timer for the one-shot `recipe inbox` command.
+computer runs the short-lived CLI on demand; a systemd socket unit starts the one-shot `recipe inbox` command when
+the inbox signals it ([ADR 0011](decisions/0011-inbox-worker-on-demand.md)).
 
 ```text
 Main computer (on demand)                               HomeLab (always on)
@@ -26,21 +27,23 @@ Main computer (on demand)                               HomeLab (always on)
 |   temp work dir, removed after publish    |  pushed
 +-------------------------------------------+
 
- recipe inbox (systemd user timer) -------- HTTP/Bearer ---> Inbox (own SQLite queue)
+ recipe inbox (one run per signal) -------- HTTP/Bearer ---> Inbox (own SQLite queue)
+ recipe-inbox.socket (TCP 9927) <--------- start signal --- Inbox (while a job is due)
  Home browsers ---------------------------- HTTP ----------> Inbox page (no login)
 ```
 
-The HomeLab never calls the main computer. When the main computer is off, the inbox accepts and holds
-submissions, and Mealie is unaffected.
+The HomeLab connects to the main computer only for the start signal: an empty TCP connection, a few tries, then
+it waits for Run now. When the main computer is off, the inbox accepts and holds submissions, and Mealie is
+unaffected.
 
 ## 2. Responsibilities
 
 | Component | Owns | Does not own |
 |---|---|---|
 | Mealie (unmodified) | Recipes, images and assets, search, tags/categories, editing, users and auth, hero-image WebP variants, markdown rendering, backup zip | Extraction, AI, scheduling backups |
-| HomeLab inbox | Submission page, queue and job status in its own SQLite, Pause flag, worker API | Extraction, recipe storage, Mealie credentials |
+| HomeLab inbox | Submission page, queue and job status in its own SQLite, Pause flag, worker API, start signal to the PC | Extraction, recipe storage, Mealie credentials |
 | `recipe` CLI | Turning one URL into one validated recipe and publishing it; duplicate check; temp files and cleanup; one-shot inbox polling | Persistent storage (no database, no media archive), UI |
-| systemd user timer | Launching the one-shot worker while the PC is available | Queue state, extraction |
+| systemd user socket | Listening for the start signal and launching one one-shot worker per signal; nothing runs in between | Queue state, extraction |
 | yt-dlp | Metadata, captions, low-res video download | Choosing what to extract |
 | FFmpeg | Frames, cover frame, audio extraction, step-image encoding | — |
 | Ollama (existing install) | Multimodal inference with schema-constrained output | Validation, publishing, credentials |
@@ -146,11 +149,15 @@ admin warns). It exits 1 if a check fails and writes nothing, not even the log.
 ### Inbox flow
 
 1. A LAN browser submits a YouTube URL. The inbox canonicalises it and queues one active job per video.
-2. The PC timer runs `recipe inbox` about once a minute when idle. It reports a heartbeat and Ollama status;
-   the page checks Mealie via unauthenticated `GET /api/app/about`.
+2. While a job is due, the inbox is not paused and no job is running, the inbox opens and closes a TCP
+   connection to the PC's `recipe-inbox.socket`: at once for a new link, Run now, Retry or Resume, then every
+   five minutes, six tries in all, then it waits for one of those actions. Each connection starts one
+   `recipe inbox` run, which reports a heartbeat and Ollama status; the page checks Mealie via unauthenticated
+   `GET /api/app/about`.
 3. If unpaused and a job is due, the PC checks availability, claims one job, runs the normal import under the
    GPU lock and reports the result. Run now makes queued jobs due; failed attempts back off by one day.
-   See [ADR 0010](decisions/0010-home-import-inbox.md) for retry and recovery rules.
+   See [ADR 0010](decisions/0010-home-import-inbox.md) for retry and recovery rules and
+   [ADR 0011](decisions/0011-inbox-worker-on-demand.md) for the start signal.
 
 ### Inbox page
 
@@ -304,8 +311,9 @@ can recover the stage by slug even if the create reply was lost.
 
 - Ollama stays on `127.0.0.1`. Mealie's AI providers stay unconfigured.
 - Mealie is published on the HomeLab LAN address only (Docker bypasses ufw), `ALLOW_SIGNUP=false`, `HOST_IP=""`,
-  default admin changed on first start, pinned version ≥ 3.31.0. No router port forwarding. Nothing connects to the
-  main computer: the importer listens on no port. Mealie is plain HTTP on a trusted LAN. Setup, checks and the steps
+  default admin changed on first start, pinned version ≥ 3.31.0. No router port forwarding. The main computer has
+  one inbound port, for the inbox's start signal (TCP 9927, no data, allowed from the HomeLab only; ADR 0011);
+  the importer itself listens on no port. Mealie is plain HTTP on a trusted LAN. Setup, checks and the steps
   after a network change: README.md, "Network and firewall".
 - The inbox adds one HTTP port bound only to the HomeLab LAN address. The page has no login; browser POSTs
   require CSRF and Origin checks, and GET never mutates state. It escapes HTML, uses no JavaScript and sets

@@ -3710,3 +3710,31 @@ readbacks verified recipe content, existing links, and managed media, with only 
 Mealie's expected timestamp and internal row-ID updates. A fresh scan listed 54 recipes with no new proposals
 and no Fahrenheit diagnostics in eligible rows. Five recipes failed eligibility guards, and the eligible
 rows still had 106 unresolved liquid-volume diagnostics. Both services returned healthy and the timer resumed.
+
+## 2026-12-21 — Inbox worker on demand: socket activation checks (`recipe-bgj`)
+
+Checks behind [ADR 0011](decisions/0011-inbox-worker-on-demand.md), on the main computer (systemd 262, user units
+from `deployment/systemd/`, linger enabled) with an inbox queue holding no queued job. No video was queued or
+imported for these checks.
+
+- **Nothing runs until signalled.** With `recipe-inbox.socket` enabled, the only loaded `recipe-inbox*` unit was the
+  socket (`NAccepted=0`), and no `recipe` process existed.
+- **One connection, one run.** Opening and closing a TCP connection to `127.0.0.1:9927` started one
+  `recipe-inbox@….service` instance (journal: `Started Import due recipes from the home inbox …`). With nothing
+  due, its heartbeat reached the inbox (the page showed `PC: online`) and the instance was gone again in under half
+  a second. A user manager does not log the end of a successful unit, so the journal shows only the start line and
+  whatever the worker prints.
+- **A signal during a run is dropped.** On a copy of the socket with the same settings and `sleep 8` as its service,
+  two more connections during the run were refused (`Too many incoming connections (1), dropping connection.`,
+  `NRefused=2`); the running process stayed, and a connection after it ended started a new instance.
+- **The worker lock still holds.** With `$XDG_RUNTIME_DIR/recipe-inbox.lock` held by another process, a signalled
+  run exited without sending a heartbeat (the inbox's last-seen time did not change).
+- **A flood is bounded and does not break the socket.** 60 connections in 24 seconds to the copy (service:
+  `sleep 0.3`) started 10 runs in the first 30 seconds; the socket stayed `listening` (`Result=success`) and worked
+  through the waiting connections at 10 per 30 seconds, one run at a time.
+- **The firewall is the control.** Before the rule for the port was added, a connection from the HomeLab host and
+  one from inside the inbox container both timed out after 3 seconds, and the main computer's firewall logged both
+  as blocked with the HomeLab's LAN address as the source: the container's connection leaves through the host's
+  address, so one rule for that address covers it.
+
+The HomeLab deployment and what the inbox page showed are recorded in the task (`bd show recipe-bgj`).

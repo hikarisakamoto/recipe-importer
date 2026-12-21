@@ -24,6 +24,11 @@ Run with ``python -m importer.inbox_server``. Set INBOX_WORKER_TOKEN,
 INBOX_ALLOWED_HOSTS and MEALIE_BASE_URL. Optional INBOX_DB, INBOX_MEALIE_URL, INBOX_BIND and
 INBOX_BIND_PORT configure the data file, Mealie probe URL and listen address.
 INBOX_BIND_PORT is the container port; Compose sets its published port separately.
+
+Optional INBOX_WORKER_START=<pc-host>:<port> makes the inbox ask the PC to run its worker (ADR 0011):
+it opens and closes a TCP connection to that address, with no data, while a job is due. It tries again
+every INBOX_WORKER_START_INTERVAL seconds (default 300) and stops after INBOX_WORKER_START_TRIES tries
+(default 6) until Queue video, Run now, Retry or Resume. Unset, the inbox never connects to the PC.
 """
 
 from __future__ import annotations
@@ -34,7 +39,9 @@ import logging
 import os
 import re
 import secrets
+import socket
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -55,6 +62,8 @@ _QUEUE_LIMIT = 200
 _BODY_LIMIT = 4096
 _CSRF_TTL = 12 * 60 * 60
 _PAGE_LIMIT = 50
+_START_TIMEOUT = 3
+_START_CHECK = 30  # Seconds between looks at the queue for a job that became due by itself.
 _TOKEN = re.compile(r"[A-Za-z0-9._~+/-]+=*")
 _CREDENTIAL = re.compile(
     r"""(?ix)
@@ -78,7 +87,7 @@ _MESSAGES = {
     "invalid": "Paste a valid YouTube video URL.",
     "paused": "Inbox paused.",
     "resumed": "Inbox resumed.",
-    "run-now": "Queued jobs are due at the PC’s next poll, as long as the inbox is resumed.",
+    "run-now": "Queued jobs are due at the PC’s next run, as long as the inbox is resumed.",
     "retried": "Job queued for retry.",
     "removed": "Job removed.",
     "missing": "Job not found.",
@@ -142,6 +151,9 @@ class Config:
     bind: str
     port: int
     allowed_hosts: tuple[str, ...]
+    worker_start: tuple[str, int] | None = None
+    start_interval: int = 300
+    start_tries: int = 6
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Config:
@@ -150,6 +162,17 @@ class Config:
             raise ValueError("INBOX_WORKER_TOKEN must be a Bearer token of at least 32 characters.")
         allowed_hosts = tuple(host.strip() for host in env.get("INBOX_ALLOWED_HOSTS", "").split(","))
         _validate_hosts(allowed_hosts)
+        worker_start = None
+        if address := env.get("INBOX_WORKER_START", "").strip():
+            match = _HOST.fullmatch(address)
+            if not match or match[2] is None or int(match[2]) > 65535:
+                raise ValueError("INBOX_WORKER_START must be host:port.")
+            worker_start = (match[1].strip("[]"), int(match[2]))
+        # An empty value means the default, as Compose passes unset settings.
+        start_interval = int(env.get("INBOX_WORKER_START_INTERVAL") or 300)
+        start_tries = int(env.get("INBOX_WORKER_START_TRIES") or 6)
+        if start_interval < 1 or start_tries < 1:
+            raise ValueError("INBOX_WORKER_START_INTERVAL and INBOX_WORKER_START_TRIES must be at least 1.")
         return cls(
             token,
             _http_base(env.get("MEALIE_BASE_URL", "")),
@@ -158,6 +181,9 @@ class Config:
             env.get("INBOX_BIND", "0.0.0.0"),
             int(env.get("INBOX_BIND_PORT", "8000")),
             allowed_hosts,
+            worker_start,
+            start_interval,
+            start_tries,
         )
 
 
@@ -301,6 +327,12 @@ class InboxStore:
             ORDER BY next_attempt_at, id LIMIT 1
         """, (now,)).fetchone()
 
+    def waiting(self) -> tuple[bool, bool]:
+        """Return (paused, due): due means a queued job is due and no job is running."""
+        with self._transaction(write=False) as db:
+            paused = bool(db.execute("SELECT paused FROM worker").fetchone()[0])
+            return paused, self._due_job(db, int(self.clock())) is not None
+
     def claim(self) -> dict | None:
         with self._transaction() as db:
             if db.execute("SELECT paused FROM worker").fetchone()[0]:
@@ -413,6 +445,111 @@ class InboxStore:
             db.execute("DELETE FROM jobs WHERE id = ?", (job_id,))
 
 
+def _connect(address: tuple[str, int]) -> None:
+    socket.create_connection(address, timeout=_START_TIMEOUT).close()
+
+
+class WorkerStart:
+    """Ask the PC to run its worker: opening a connection to its start port is the whole signal (ADR 0011).
+
+    A round is at most ``start_tries`` signals, ``start_interval`` seconds apart, sent while the inbox is
+    not paused, a queued job is due and no job is running. The round ends when that stops being true.
+    After the last try the inbox waits for ``new_round``. The count is in memory: a restart starts a new round.
+    """
+
+    def __init__(self, store: InboxStore, *, connect: Callable[[tuple[str, int]], None] = _connect) -> None:
+        self.store = store
+        self.config = store.config
+        self._connect = connect
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._closed = False
+        self._now = False
+        self.tries = 0
+        self.last_try: int | None = None
+        self.answered: bool | None = None  # None while the try is under way.
+
+    def new_round(self) -> None:
+        """Start again from the first try and signal at once, even with a job marked running.
+
+        That one signal is what recovers a job left running by an interrupted import: the worker it
+        starts requeues the job with its first heartbeat.
+        """
+        with self._lock:
+            self.tries = 0
+            self._now = True
+        self._wake.set()
+
+    def step(self) -> None:
+        """Send one signal if one is due."""
+        config = self.config
+        if config.worker_start is None:
+            return
+        paused, due = self.store.waiting()
+        now = int(self.store.clock())
+        with self._lock:
+            forced, self._now = self._now, False
+            if paused or not (due or forced):
+                self.tries = 0
+                return
+            if not forced and (
+                self.tries >= config.start_tries
+                or (self.tries and now - self.last_try < config.start_interval)
+            ):
+                return
+            self.tries += 1
+            tries = self.tries
+            self.last_try, self.answered = now, None
+        try:
+            self._connect(config.worker_start)
+        except (OSError, UnicodeError):  # UnicodeError: a host name that cannot be encoded.
+            answered = False
+        else:
+            answered = True
+        with self._lock:
+            self.answered = answered
+        _LOG.info("Worker start signal %d/%d: %s", tries, config.start_tries, "sent" if answered else "no answer")
+
+    def status(self) -> str:
+        """The page's few words about the signal, or nothing when it is not configured."""
+        config = self.config
+        if config.worker_start is None:
+            return ""
+        paused, due = self.store.waiting()
+        with self._lock:
+            tries, last_try, answered, pending = self.tries, self.last_try, self.answered, self._now
+        if last_try is None:
+            last = "none sent yet"
+        else:
+            at = datetime.fromtimestamp(last_try, UTC).strftime("%H:%M UTC")
+            result = {None: "trying now", True: "the PC answered", False: "no answer"}[answered]
+            last = f"last at {at}, {result}"
+        if paused:
+            return f"off while paused ({last})"
+        if pending:
+            return "trying now"
+        if not due or not tries:
+            return f"idle ({last})"
+        if tries >= config.start_tries:
+            return f"stopped after {tries} tries ({last}). Press Run now to try again."
+        return f"tried {tries} of {config.start_tries} ({last})"
+
+    def run(self) -> None:
+        while not self._closed:
+            try:
+                self.step()
+            except sqlite3.Error:
+                _LOG.warning("Worker start signal: the inbox store is unavailable")
+            except Exception as error:  # Never let this thread end: nothing would signal the PC until a restart.
+                _LOG.error("Worker start signal: unexpected %s", type(error).__name__)
+            self._wake.wait(_START_CHECK)
+            self._wake.clear()
+
+    def close(self) -> None:
+        self._closed = True
+        self._wake.set()
+
+
 def _csrf_token(key: bytes, now: int) -> str:
     timestamp = str(now)
     signature = hmac.digest(key, timestamp.encode("ascii"), "sha256").hex()
@@ -466,7 +603,7 @@ def _job_html(job: dict, now: int, token_field: str) -> str:
     </li>"""
 
 
-def _inbox_html(store: InboxStore, fields: dict[str, list[str]]) -> str:
+def _inbox_html(store: InboxStore, fields: dict[str, list[str]], start: str = "") -> str:
     worker, jobs = store.snapshot()
     now = int(store.clock())
     token_field = f'<input type="hidden" name="csrf" value="{escape(_csrf_token(store.csrf_key, now))}">'
@@ -475,11 +612,12 @@ def _inbox_html(store: InboxStore, fields: dict[str, list[str]]) -> str:
     if any(job["state"] == "running" for job in jobs) or (last_seen is not None and now - last_seen < 180):
         pc = "online"
     elif last_seen is not None:
-        pc = f"offline, last seen {_ago(now - last_seen)}"
+        pc = f"last seen {_ago(now - last_seen)}"
     else:
-        pc = "offline, never seen"
+        pc = "never seen"
     ollama = worker["ollama"] or "unknown"
     problem = f'<p>Worker problem: {escape(worker["problem"])}</p>' if worker["problem"] else ""
+    start = f"<p>Start signal: {escape(start)}</p>" if start else ""
     paused = worker["paused"]
     banner = "<p><strong>Paused</strong> — Resume to let the PC claim new jobs.</p>" if paused else ""
     toggle = _action_form("/resume", "Resume", token_field) if paused else _action_form("/pause", "Pause", token_field)
@@ -513,7 +651,7 @@ ol {{ padding-left: 1.5rem; }} li {{ margin-bottom: 1rem; }}
 </form>
 <h2>Status</h2>
 <p>Mealie: {escape(mealie)} · PC: {escape(pc)} · Ollama: {escape(ollama)}</p>
-{problem}{banner}
+{start}{problem}{banner}
 <div class="actions">{toggle}{run_now}</div>
 <h2>Jobs</h2>
 <p>Showing {escape(str(min(len(jobs), _PAGE_LIMIT)))} of {escape(str(len(jobs)))} jobs.</p>
@@ -528,7 +666,14 @@ class InboxServer(ThreadingHTTPServer):
         _validate_hosts(config.allowed_hosts)
         self.config = config
         self.store = InboxStore(config, clock=clock)
+        self.worker_start = WorkerStart(self.store)
         super().__init__((config.bind, config.port), InboxHandler)
+        if config.worker_start is not None:
+            threading.Thread(target=self.worker_start.run, name="worker-start", daemon=True).start()
+
+    def server_close(self) -> None:
+        self.worker_start.close()
+        super().server_close()
 
 
 class InboxHandler(BaseHTTPRequestHandler):
@@ -565,7 +710,7 @@ class InboxHandler(BaseHTTPRequestHandler):
         if path == "/":
             fields = parse_qs(self.path.partition("?")[2], keep_blank_values=True)
             try:
-                html = _inbox_html(self.server.store, fields)
+                html = _inbox_html(self.server.store, fields, self.server.worker_start.status())
             except sqlite3.Error:
                 self._reply(503)
                 return
@@ -663,6 +808,8 @@ class InboxHandler(BaseHTTPRequestHandler):
             else:
                 store.remove(int(job_action[1]))
                 flag = "removed"
+            if flag in ("queued", "resumed", "run-now", "retried"):
+                self.server.worker_start.new_round()
         except InboxError as error:
             flag = error.flag or {404: "missing", 409: "conflict", 413: "too-large"}.get(error.status, "bad-form")
         except SourceError:

@@ -334,8 +334,9 @@ cd /mnt/<disk>/recipe-mealie-backups && sha256sum -c mealie-<UTC time>.tar.gz.sh
 
 ## Inbox
 
-The inbox accepts YouTube links from home devices and holds them in its own SQLite queue. The PC worker polls
-the inbox and publishes to Mealie. The inbox has no Mealie credentials and keeps accepting links if Mealie is down.
+The inbox accepts YouTube links from home devices and holds them in its own SQLite queue. When a job is due it
+signals the PC ([Start signal](#start-signal)); the PC worker then pulls the jobs from the inbox and publishes to
+Mealie. The inbox has no Mealie credentials and keeps accepting links if Mealie is down.
 **There is no browser login: anyone on the home LAN can change the queue. Never forward the inbox port or bind it to a wildcard address.**
 
 ### First start
@@ -369,6 +370,32 @@ the inbox and publishes to Mealie. The inbox has no Mealie credentials and keeps
    `ss -ltn 'sport = :9926'` should list only the chosen bind address. Use the configured port if different.
    `docker compose --env-file .env logs --tail 50 inbox` shows the Docker logs (three 1 MB files),
    including request method, path without query, and status.
+
+### Start signal
+
+The PC runs nothing of the importer until the inbox signals it
+([ADR 0011](../docs/decisions/0011-inbox-worker-on-demand.md)). Set the PC's address and the port of its
+`recipe-inbox.socket` in `.env`, then recreate the inbox (`docker compose --env-file .env up -d inbox`):
+
+```dotenv
+INBOX_WORKER_START=<pc-ip>:9927
+```
+
+- While a job is due, the inbox is not paused and no job is running, the inbox opens a TCP connection to that
+  address and closes it, sending nothing. It tries again every `INBOX_WORKER_START_INTERVAL` seconds (default 300)
+  and stops after `INBOX_WORKER_START_TRIES` tries (default 6). Queue video, Run now, Retry and Resume signal at
+  once and start a new round. So does a restart of the inbox, if a job is due.
+- The page's **Start signal** line shows the state: `idle`, `tried 2 of 6`, `stopped after 6 tries … Press Run now
+  to try again`, each with the time and result of the last try. `the PC answered` means the PC accepted the
+  connection; `no answer` means it was refused or timed out after 3 seconds (PC off or asleep, socket not enabled,
+  firewall rule missing, wrong address). `docker compose --env-file .env logs inbox` has one line per try.
+- Without `INBOX_WORKER_START` there is no such line and the inbox never connects to the PC: due jobs wait until
+  `recipe inbox` is run there.
+- The signal has no authentication. On the PC, allow port 9927 from the HomeLab's address only
+  ([README, Network and firewall](../README.md#network-and-firewall)); the PC's units are in
+  [README, Set up the inbox](../README.md#set-up-the-inbox). To check the path from the HomeLab, if `nc` is
+  installed: `nc -z -w 3 <pc-ip> 9927; echo $?` prints `0` when the PC accepts the connection. That starts one
+  worker run, which exits at once when nothing is due.
 
 ### Upgrade and rollback
 

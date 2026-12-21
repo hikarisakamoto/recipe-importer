@@ -1,6 +1,7 @@
 # 0010 — HomeLab import inbox with a pull-based PC worker
 
-- Status: Accepted (owner decision, 2026-12-02)
+- Status: Accepted (owner decision, 2026-12-02); superseded in part by
+  [ADR 0011](0011-inbox-worker-on-demand.md) (the timer, and the PC listening on no port)
 - Date: 2026-12-02
 - Tasks: recipe-ryy, recipe-ryy.2
 - Supersedes in part: [ADR 0003](0003-custom-extractor-mealie-as-publishing-target.md)
@@ -23,6 +24,8 @@ its VRAM are needed for gaming or other work.
   (`OnStartupSec=1min`, `OnUnitInactiveSec=1min`). The PC listens on no port and the HomeLab never connects to it.
   If the PC is off or asleep, due work waits for the next timer run after startup or wake. Wake-on-LAN is
   out of scope for this increment and may be added later.
+  (Superseded 2026-12-21 by [ADR 0011](0011-inbox-worker-on-demand.md): no timer; the HomeLab signals the PC,
+  which starts one run per signal.)
 - On page load, check Mealie with an unauthenticated `GET /api/app/about` (3-second timeout), the inbox's only
   request to Mealie. The page shows the PC as online if its heartbeat is less than three minutes old or a job
   is running; otherwise show the last-seen time. Ollama status comes from the PC's last report.
