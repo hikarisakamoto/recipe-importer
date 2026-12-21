@@ -342,6 +342,9 @@ def test_worker_start_tries_then_gives_up_until_a_new_round(store, clock, caplog
     clock.now += 300
     assert signals.step() == 1
     assert start.status() == "stopped after 3 tries (last at 08:10 UTC, no answer). Press Run now to try again."
+    start.answered = None  # while the last try is still under way the line does not say "stopped"
+    assert start.status() == "tried 3 of 3 (last at 08:10 UTC, trying now)"
+    start.answered = False
     clock.now += 30 * DAY
     assert signals.step() == 0 and len(signals.calls) == 3
     assert caplog.messages == [f"Worker start signal {n}/3: no answer" for n in (1, 2, 3)]
